@@ -9,6 +9,8 @@ import { DartDisclosureCard } from './components/DartDisclosureCard';
 import { HighDividendRanking } from './components/HighDividendRanking';
 import { DividendSimulator } from './components/DividendSimulator';
 import { PortfolioOverviewPage } from './components/PortfolioOverviewPage';
+import { DividendCalendarView } from './components/DividendCalendarView';
+import { GeminiChatDrawer } from './components/GeminiChatDrawer';
 import { StockDividendData } from './types';
 import { TrendingUp, AlertCircle } from 'lucide-react';
 
@@ -74,6 +76,15 @@ export const App: React.FC = () => {
             afterTax={afterTax}
             setAfterTax={setAfterTax}
             onSelectGroup={handleSelectGroupFromOverview}
+          />
+        )}
+
+        {/* 탭 2-1: 배당 캘린더 */}
+        {activeTab === 'calendar' && (
+          <DividendCalendarView
+            afterTax={afterTax}
+            setAfterTax={setAfterTax}
+            onSelectStock={handleSelectStock}
           />
         )}
 
@@ -150,6 +161,13 @@ export const App: React.FC = () => {
           </p>
         </div>
       </footer>
+
+      {/* A안: 우측 슬라이드 Gemini AI 어시스턴트 채팅 패널 */}
+      <GeminiChatDrawer
+        afterTax={afterTax}
+        activeTab={activeTab}
+        selectedGroupId={selectedGroupId}
+      />
     </div>
   );
 };

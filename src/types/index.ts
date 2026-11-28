@@ -242,3 +242,26 @@ export interface DartPortfolioAlert {
   rceptNo: string;
   dartUrl: string;
 }
+
+export interface CalendarEventItem {
+  id: string;
+  date: string;
+  eventType: 'PAY' | 'RECORD';
+  code: string;
+  name: string;
+  market: MarketType;
+  currency: CurrencyType;
+  quantity: number;
+  dps: number;
+  totalAmount: number;
+  divType: string;
+  source: string;
+  dartUrl: string | null;
+}
+
+export interface PortfolioCalendarResponse {
+  dartConfigured: boolean;
+  afterTax: boolean;
+  exchangeRate: number;
+  events: CalendarEventItem[];
+}

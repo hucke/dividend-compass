@@ -16,6 +16,11 @@ import {
   getDartStockDividendInfo,
   getPortfolioDartAlerts
 } from './dart.js';
+import {
+  getGeminiApiKey,
+  saveGeminiApiKey,
+  chatWithPortfolioGemini
+} from './gemini.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -662,6 +667,321 @@ app.post('/api/portfolio/dart-alerts', async (req, res) => {
     res.json(result);
   } catch (err) {
     res.status(500).json({ error: 'DART 공시 알림 조회 중 오류가 발생했습니다.' });
+  }
+});
+
+// --- Gemini AI 포트폴리오 어시스턴트 API ---
+
+app.get('/api/ai/status', (req, res) => {
+  const key = getGeminiApiKey();
+  res.json({
+    configured: Boolean(key),
+    maskedKey: key ? `${key.slice(0, 6)}...${key.slice(-4)}` : ''
+  });
+});
+
+app.post('/api/ai/key', (req, res) => {
+  const { apiKey } = req.body;
+  if (!apiKey || typeof apiKey !== 'string' || apiKey.trim().length < 10) {
+    return res.status(400).json({ error: '유효한 Gemini API 인증키를 입력하세요.' });
+  }
+  saveGeminiApiKey(apiKey);
+  res.json({ status: 'ok', configured: true });
+});
+
+app.post('/api/ai/chat', async (req, res) => {
+  const { message, history = [], portfolioContext } = req.body;
+  if (!message || !message.trim()) {
+    return res.status(400).json({ error: '질문 내용을 입력하세요.' });
+  }
+  try {
+    let contextToUse = portfolioContext;
+    if (!contextToUse) {
+      const fx = await getUsdKrwRate();
+      const { groups } = loadPortfolioGroups();
+      contextToUse = { exchangeRate: fx.rate, groups };
+    }
+    const result = await chatWithPortfolioGemini({
+      message: message.trim(),
+      history,
+      portfolioContext: contextToUse
+    });
+    res.json(result);
+  } catch (err) {
+    console.error('Gemini chat error:', err);
+    res.status(500).json({ error: err.message || 'AI 응답 생성 중 오류가 발생했습니다.' });
+  }
+});
+
+// --- DART + 보유종목 통합 배당 캘린더 API ---
+
+function toIsoDate(dateStr) {
+  if (!dateStr) return null;
+  const digits = String(dateStr).replace(/\D/g, '');
+  if (digits.length === 8) {
+    return `${digits.slice(0, 4)}-${digits.slice(4, 6)}-${digits.slice(6, 8)}`;
+  }
+  return null;
+}
+
+function getLastDayOfMonthStr(year, month1to12) {
+  const lastDate = new Date(year, month1to12, 0).getDate();
+  const mStr = String(month1to12).padStart(2, '0');
+  const dStr = String(lastDate).padStart(2, '0');
+  return `${year}-${mStr}-${dStr}`;
+}
+
+app.get('/api/portfolio/calendar', async (req, res) => {
+  const afterTax = req.query.afterTax === 'true';
+  try {
+    const dartConfigured = Boolean(getDartApiKey());
+    const { groups } = loadPortfolioGroups();
+    const fx = await getUsdKrwRate();
+    const exchangeRate = fx.rate || 1350;
+
+    // 모든 그룹에서 보유 종목 수집 (동일 종목 코드가 여러 그룹에 있으면 수량 합산)
+    const holdingMap = new Map();
+    groups.forEach((g) => {
+      (g.items || []).forEach((item) => {
+        if (!item.code || !item.quantity) return;
+        const key = `${g.market}:${item.code}`;
+        if (holdingMap.has(key)) {
+          holdingMap.get(key).quantity += item.quantity;
+        } else {
+          holdingMap.set(key, {
+            code: item.code,
+            name: item.name || item.code,
+            market: g.market || 'KR',
+            quantity: item.quantity
+          });
+        }
+      });
+    });
+
+    const holdings = Array.from(holdingMap.values());
+    const events = [];
+
+    await Promise.allSettled(
+      holdings.map(async (h) => {
+        const taxMult = getTaxMultiplier(h.market, afterTax);
+        const stockData = await getStockDividend(h.code);
+        const stockName = stockData.name || h.name;
+        const currency = h.market === 'US' ? 'USD' : 'KRW';
+
+        if (h.market === 'US') {
+          // 미국 주식/ETF: 공시된 배당락일(exDividendAt), 배당일(dividendAt) 및 주기별 분배금
+          const payCount = stockData.paymentMonths?.length || 4;
+          const rawPerDps = stockData.latest?.dps ? stockData.latest.dps / payCount : 0;
+          const dps = roundCurrency(rawPerDps * taxMult, 'US');
+          const totalAmount = roundCurrency(dps * h.quantity, 'US');
+
+          const exIso = toIsoDate(stockData.exDividendAt);
+          const payIso = toIsoDate(stockData.dividendAt);
+
+          if (exIso) {
+            events.push({
+              id: `us-ex-${h.code}-${exIso}`,
+              date: exIso,
+              eventType: 'RECORD',
+              code: h.code,
+              name: stockName,
+              market: 'US',
+              currency,
+              quantity: h.quantity,
+              dps,
+              totalAmount,
+              divType: '배당락일',
+              source: '미국 공시',
+              dartUrl: null
+            });
+          }
+          if (payIso) {
+            events.push({
+              id: `us-pay-${h.code}-${payIso}`,
+              date: payIso,
+              eventType: 'PAY',
+              code: h.code,
+              name: stockName,
+              market: 'US',
+              currency,
+              quantity: h.quantity,
+              dps,
+              totalAmount,
+              divType: stockData.dividendCycle?.includes('월배당') ? '월배당' : '분기배당',
+              source: '미국 공시',
+              dartUrl: null
+            });
+          }
+          return;
+        }
+
+        // 국내 ETF: 월별 분배금 또는 분기 분배금 일정 생성
+        if (stockData.isEtf) {
+          const real2026 = REAL_MONTHLY_DISTRIBUTIONS[h.code]?.['2026년'];
+          const isMonthly = stockData.dividendCycle?.includes('월배당');
+          if (real2026) {
+            for (let m = 1; m <= 11; m++) {
+              const rawDps = real2026[m] || 0;
+              if (rawDps <= 0) continue;
+              const dps = Math.round(rawDps * taxMult);
+              events.push({
+                id: `etf-${h.code}-2026-${m}`,
+                date: getLastDayOfMonthStr(2026, m),
+                eventType: 'PAY',
+                code: h.code,
+                name: stockName,
+                market: 'KR',
+                currency: 'KRW',
+                quantity: h.quantity,
+                dps,
+                totalAmount: Math.round(dps * h.quantity),
+                divType: '월배당 (ETF)',
+                source: '공시 분배금',
+                dartUrl: null
+              });
+            }
+          } else if (isMonthly && stockData.latest?.dps) {
+            const rawM = stockData.latest.dps / 12;
+            const dps = Math.round(rawM * taxMult);
+            for (let m = 1; m <= 11; m++) {
+              events.push({
+                id: `etf-${h.code}-2026-${m}`,
+                date: getLastDayOfMonthStr(2026, m),
+                eventType: 'PAY',
+                code: h.code,
+                name: stockName,
+                market: 'KR',
+                currency: 'KRW',
+                quantity: h.quantity,
+                dps,
+                totalAmount: Math.round(dps * h.quantity),
+                divType: '월배당 (ETF)',
+                source: '예상 분배금',
+                dartUrl: null
+              });
+            }
+          }
+          return;
+        }
+
+        // 국내 개별 주식: OpenDART 배당 결정 공시 조회
+        const dartInfo = await getDartStockDividendInfo(h.code);
+        const isPref = /[579]$/.test(h.code) || stockName.endsWith('우') || stockName.includes('우B');
+
+        if (dartInfo && dartInfo.configured && Array.isArray(dartInfo.decisions) && dartInfo.decisions.length > 0) {
+          dartInfo.decisions.forEach((d) => {
+            const rawDps = isPref ? (d.preferredDps ?? d.commonDps ?? 0) : (d.commonDps ?? 0);
+            const dps = Math.round(rawDps * taxMult);
+            const totalAmount = Math.round(dps * h.quantity);
+
+            const recIso = toIsoDate(d.recordDate);
+            const payIso = toIsoDate(d.payDate);
+
+            if (recIso) {
+              events.push({
+                id: `dart-rec-${h.code}-${d.rceptNo}`,
+                date: recIso,
+                eventType: 'RECORD',
+                code: h.code,
+                name: stockName,
+                market: 'KR',
+                currency: 'KRW',
+                quantity: h.quantity,
+                dps,
+                totalAmount,
+                divType: `${d.divType} 기준일`,
+                source: 'OpenDART',
+                dartUrl: d.dartUrl
+              });
+            }
+
+            if (payIso) {
+              events.push({
+                id: `dart-pay-${h.code}-${d.rceptNo}`,
+                date: payIso,
+                eventType: 'PAY',
+                code: h.code,
+                name: stockName,
+                market: 'KR',
+                currency: 'KRW',
+                quantity: h.quantity,
+                dps,
+                totalAmount,
+                divType: `${d.divType} 지급`,
+                source: 'OpenDART',
+                dartUrl: d.dartUrl
+              });
+            } else if (recIso && dps > 0) {
+              // 공시에 지급예정일이 누락된 경우 배당기준일 기준 예상 지급일(+45일 또는 결산 4월 중순) 보조 생성
+              const recDateObj = new Date(recIso);
+              const recMonth = recDateObj.getMonth() + 1;
+              let estPayIso = '';
+              if (recMonth === 12) {
+                estPayIso = `${recDateObj.getFullYear() + 1}-04-15`;
+              } else {
+                const estObj = new Date(recDateObj);
+                estObj.setDate(estObj.getDate() + 45);
+                estPayIso = estObj.toISOString().slice(0, 10);
+              }
+              events.push({
+                id: `dart-estpay-${h.code}-${d.rceptNo}`,
+                date: estPayIso,
+                eventType: 'PAY',
+                code: h.code,
+                name: stockName,
+                market: 'KR',
+                currency: 'KRW',
+                quantity: h.quantity,
+                dps,
+                totalAmount,
+                divType: `${d.divType} 지급(추정)`,
+                source: 'OpenDART 기준 추정',
+                dartUrl: d.dartUrl
+              });
+            }
+          });
+        } else if (stockData.detailedHistory && stockData.detailedHistory.length > 0) {
+          // DART 공시가 없는 경우 네이버 분기/결산 이력 보조 사용
+          stockData.detailedHistory.forEach((dh, idx) => {
+            if (!dh.dps || dh.dps <= 0) return;
+            const digits = (dh.paymentMonth || '').replace(/\D/g, '');
+            if (digits.length >= 6) {
+              const yr = digits.slice(0, 4);
+              const mo = digits.slice(4, 6);
+              const dps = Math.round(dh.dps * taxMult);
+              events.push({
+                id: `kr-fallback-${h.code}-${idx}`,
+                date: `${yr}-${mo}-15`,
+                eventType: 'PAY',
+                code: h.code,
+                name: stockName,
+                market: 'KR',
+                currency: 'KRW',
+                quantity: h.quantity,
+                dps,
+                totalAmount: Math.round(dps * h.quantity),
+                divType: dh.type,
+                source: '배당 이력',
+                dartUrl: null
+              });
+            }
+          });
+        }
+      })
+    );
+
+    // 날짜 오름차순 정렬
+    events.sort((a, b) => a.date.localeCompare(b.date));
+
+    res.json({
+      dartConfigured,
+      afterTax,
+      exchangeRate,
+      events
+    });
+  } catch (err) {
+    console.error('Calendar API error:', err);
+    res.status(500).json({ error: '배당 캘린더 조회 중 오류가 발생했습니다.' });
   }
 });
 

@@ -1,0 +1,427 @@
+import React, { useState, useEffect } from 'react';
+import {
+  Globe,
+  Coins,
+  TrendingUp,
+  Percent,
+  Calendar,
+  RefreshCw,
+  ArrowRight
+} from 'lucide-react';
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip
+} from 'recharts';
+import { PortfolioOverviewResult } from '../types';
+import { formatMoney, formatCompactAxis } from '../utils/format';
+
+const GROUP_COLORS = [
+  '#10b981', // emerald
+  '#3b82f6', // blue
+  '#8b5cf6', // violet
+  '#f59e0b', // amber
+  '#ec4899', // pink
+  '#06b6d4', // cyan
+];
+
+interface PortfolioOverviewPageProps {
+  afterTax: boolean;
+  setAfterTax: (val: boolean) => void;
+  onSelectGroup: (groupId: string) => void;
+}
+
+export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
+  afterTax,
+  setAfterTax,
+  onSelectGroup
+}) => {
+  const [data, setData] = useState<PortfolioOverviewResult | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [selectedYear, setSelectedYear] = useState<string>('');
+
+  const fetchOverview = async () => {
+    setLoading(true);
+    try {
+      const res = await fetch(`/api/portfolio/overview?afterTax=${afterTax}`);
+      const json = await res.json();
+      setData(json);
+      if (json.availableYears && json.availableYears.length > 0) {
+        setSelectedYear((prev) => {
+          if (prev && json.availableYears.includes(prev)) return prev;
+          return json.currentYear || json.availableYears[json.availableYears.length - 1];
+        });
+      }
+    } catch (e) {
+      console.error('종합 배당 현황 조회 실패:', e);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchOverview();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [afterTax]);
+
+  if (loading && !data) {
+    return (
+      <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center shadow-sm">
+        <div className="inline-block w-8 h-8 border-4 border-emerald-600 border-t-transparent rounded-full animate-spin mb-3"></div>
+        <div className="text-slate-600 font-medium text-sm">
+          국내·미국 포트폴리오 및 실시간 환율을 반영하여 종합 현황을 계산 중입니다...
+        </div>
+      </div>
+    );
+  }
+
+  if (!data) return null;
+
+  const krInvRatio =
+    data.totalInvestmentKrw > 0
+      ? (data.breakdown.krInvestmentKrw / data.totalInvestmentKrw) * 100
+      : 0;
+  const usInvRatio = 100 - krInvRatio;
+
+  const chartData =
+    data.yearlyMonthlyDividends && selectedYear && data.yearlyMonthlyDividends[selectedYear]
+      ? data.yearlyMonthlyDividends[selectedYear]
+      : [];
+  const selectedYearTotal = chartData.reduce((acc, cur) => acc + (cur.dividend || 0), 0);
+
+  return (
+    <div className="space-y-6">
+      {/* 1. 상단 통합 대시보드 헤더 & 환율 배너 */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
+          <div>
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <Globe className="w-6 h-6 text-indigo-600" />
+              <h1 className="text-xl font-bold text-slate-900">
+                종합 배당 현황 (국내 + 미국 원화 환산 통합)
+              </h1>
+              <span className="text-xs px-2.5 py-0.5 bg-indigo-50 text-indigo-700 font-bold rounded-full border border-indigo-200">
+                실시간 환율 1 USD = {data.exchangeRate.toLocaleString()}원
+              </span>
+            </div>
+            <p className="text-xs text-slate-400 mt-1">
+              모든 국내(₩)·미국($) 포트폴리오 그룹을 현재 환율 기준 원화(KRW)로 합산하여 통합 현금흐름을 보여줍니다.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {/* 세전/세후 토글 */}
+            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl text-xs font-semibold">
+              <button
+                onClick={() => setAfterTax(false)}
+                className={`px-3 py-1.5 rounded-lg transition-all ${
+                  !afterTax
+                    ? 'bg-white text-slate-900 shadow-sm font-bold'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                세전 기준
+              </button>
+              <button
+                onClick={() => setAfterTax(true)}
+                className={`px-3 py-1.5 rounded-lg transition-all ${
+                  afterTax
+                    ? 'bg-amber-500 text-white shadow-sm font-bold'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                세후 실수령액 (국내 -15.4% / 미국 -15%)
+              </button>
+            </div>
+
+            <button
+              onClick={fetchOverview}
+              disabled={loading}
+              className="p-2 rounded-xl border border-slate-200 text-slate-500 hover:text-slate-800 hover:bg-slate-50 transition-colors"
+              title="최신 환율 및 시세 새로고침"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+        </div>
+
+        {/* 통합 요약 카드 3종 */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 border-t border-slate-100 pt-6">
+          <div className="bg-slate-50 rounded-xl p-4 border border-slate-200/80">
+            <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-1">
+              <span>전체 통합 투자 평가금</span>
+              <Coins className="w-4 h-4 text-slate-400" />
+            </div>
+            <div className="text-2xl font-extrabold text-slate-900">
+              {formatMoney(data.totalInvestmentKrw, 'KRW')}
+            </div>
+            <div className="mt-2 space-y-1">
+              <div className="flex justify-between text-[11px] font-medium text-slate-500">
+                <span>🇰🇷 국내 {krInvRatio.toFixed(1)}%</span>
+                <span>🇺🇸 미국 {usInvRatio.toFixed(1)}%</span>
+              </div>
+              <div className="w-full h-1.5 bg-blue-500 rounded-full overflow-hidden flex">
+                <div
+                  className="bg-emerald-500 h-full transition-all"
+                  style={{ width: `${krInvRatio}%` }}
+                ></div>
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-gradient-to-br from-indigo-50 to-purple-50/60 rounded-xl p-4 border border-indigo-200">
+            <div className="flex items-center justify-between text-indigo-800 text-xs font-semibold mb-1">
+              <span>
+                연간 통합 배당금 ({afterTax ? '세후 실수령' : '세전'})
+              </span>
+              <TrendingUp className="w-4 h-4 text-indigo-600" />
+            </div>
+            <div className="text-2xl font-extrabold text-indigo-700">
+              {formatMoney(data.totalAnnualDividendKrw, 'KRW')}
+            </div>
+            <div className="text-[11px] text-indigo-600 mt-1 font-medium">
+              월평균 약 {formatMoney(data.totalAnnualDividendKrw / 12, 'KRW')} · 🇰🇷{' '}
+              {formatMoney(data.breakdown.krDividendKrw, 'KRW')} / 🇺🇸{' '}
+              {formatMoney(data.breakdown.usDividendKrw, 'KRW')}
+            </div>
+          </div>
+
+          <div className="bg-slate-50 rounded-xl p-4 border border-slate-200/80">
+            <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-1">
+              <span>통합 배당수익률 ({afterTax ? '세후' : '세전'})</span>
+              <Percent className="w-4 h-4 text-amber-500" />
+            </div>
+            <div className="text-2xl font-extrabold text-slate-900">
+              {data.overallYield.toFixed(2)}%
+            </div>
+            <div className="text-[11px] text-slate-400 mt-1">
+              국내·미국 가중 평균 배당률
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 2. 포트폴리오 그룹별 요약 테이블 */}
+      <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
+        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+          <h2 className="font-bold text-slate-900 text-base">그룹별 포트폴리오 요약</h2>
+          <span className="text-xs text-slate-400">그룹 클릭 시 상세 편집 화면으로 이동</span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm text-left">
+            <thead className="bg-slate-50 text-slate-500 font-medium text-xs border-b border-slate-100">
+              <tr>
+                <th className="px-6 py-3">포트폴리오 그룹</th>
+                <th className="px-4 py-3 text-center">시장/통화</th>
+                <th className="px-4 py-3 text-center">종목 수</th>
+                <th className="px-4 py-3 text-right">평가금 (현지통화)</th>
+                <th className="px-4 py-3 text-right">평가금 (원화 환산)</th>
+                <th className="px-4 py-3 text-right">
+                  연간 배당금 ({afterTax ? '세후' : '세전'})
+                </th>
+                <th className="px-4 py-3 text-right">배당수익률</th>
+                <th className="px-4 py-3 text-center w-20">관리</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 text-slate-700">
+              {data.groups.map((g, idx) => {
+                const color = GROUP_COLORS[idx % GROUP_COLORS.length];
+                return (
+                  <tr
+                    key={g.id}
+                    onClick={() => onSelectGroup(g.id)}
+                    className="hover:bg-slate-50/70 cursor-pointer transition-colors group"
+                  >
+                    <td className="px-6 py-4">
+                      <div className="flex items-center gap-2.5">
+                        <span
+                          className="w-3 h-3 rounded-full flex-shrink-0"
+                          style={{ backgroundColor: color }}
+                        ></span>
+                        <span className="font-bold text-slate-900 group-hover:text-indigo-700">
+                          {g.name}
+                        </span>
+                      </div>
+                    </td>
+                    <td className="px-4 py-4 text-center">
+                      <span
+                        className={`text-xs px-2 py-0.5 rounded font-semibold ${
+                          g.market === 'US'
+                            ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                            : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        }`}
+                      >
+                        {g.market === 'US' ? '🇺🇸 USD' : '🇰🇷 KRW'}
+                      </span>
+                    </td>
+                    <td className="px-4 py-4 text-center font-medium">{g.itemCount}개</td>
+                    <td className="px-4 py-4 text-right font-medium">
+                      {formatMoney(g.totalInvestmentOriginal, g.currency)}
+                    </td>
+                    <td className="px-4 py-4 text-right font-bold text-slate-900">
+                      {formatMoney(g.totalInvestmentKrw, 'KRW')}
+                    </td>
+                    <td className="px-4 py-4 text-right">
+                      <div className="font-bold text-indigo-700">
+                        {formatMoney(g.totalAnnualDividendKrw, 'KRW')}
+                      </div>
+                      {g.currency === 'USD' && (
+                        <div className="text-[11px] text-slate-400">
+                          ({formatMoney(g.totalAnnualDividendOriginal, 'USD')})
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-4 text-right font-semibold">
+                      {g.portfolioYield.toFixed(2)}%
+                    </td>
+                    <td className="px-4 py-4 text-center">
+                      <span className="text-xs text-indigo-600 font-semibold inline-flex items-center gap-0.5">
+                        이동 <ArrowRight className="w-3 h-3" />
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* 3. 통합 월별 배당 캘린더 (원화 환산 스택 바) */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between mb-4 gap-3">
+          <div className="flex items-center gap-2">
+            <Calendar className="w-5 h-5 text-indigo-600" />
+            <h3 className="font-bold text-slate-900 text-base">
+              통합 월별 배당 캘린더 (원화 환산 합산 · {afterTax ? '세후' : '세전'})
+            </h3>
+          </div>
+
+          {data.availableYears && data.availableYears.length > 0 && (
+            <div className="inline-flex p-1 bg-slate-100 rounded-xl text-xs font-semibold gap-1">
+              {data.availableYears.map((yr) => (
+                <button
+                  key={yr}
+                  onClick={() => setSelectedYear(yr)}
+                  className={`px-3 py-1.5 rounded-lg transition-all ${
+                    selectedYear === yr
+                      ? 'bg-indigo-600 text-white shadow-sm font-bold'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {yr}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between bg-indigo-50/70 border border-indigo-100 rounded-xl px-4 py-2.5 mb-4 text-xs">
+          <div className="flex items-center gap-2">
+            <span className="font-bold text-indigo-900">
+              {selectedYear} 전체 합산 배당금:
+            </span>
+            <span className="font-extrabold text-indigo-700 text-sm">
+              {formatMoney(selectedYearTotal, 'KRW')}
+            </span>
+            <span className="text-indigo-500 text-[11px]">
+              (월평균 약 {formatMoney(selectedYearTotal / 12, 'KRW')})
+            </span>
+          </div>
+          <span className="text-[11px] text-slate-500">
+            적용 환율: 1 USD = {data.exchangeRate.toLocaleString()}원
+          </span>
+        </div>
+
+        {/* 그룹별 색상 범례 */}
+        <div className="flex flex-wrap items-center gap-3 mb-4 text-xs font-medium bg-slate-50 p-3 rounded-xl border border-slate-100">
+          <span className="text-slate-400 text-[11px]">포트폴리오 그룹:</span>
+          {data.groups.map((g, idx) => (
+            <div key={g.id} className="flex items-center gap-1.5">
+              <span
+                className="w-3 h-3 rounded-sm shadow-sm"
+                style={{ backgroundColor: GROUP_COLORS[idx % GROUP_COLORS.length] }}
+              ></span>
+              <span className="text-slate-700 font-semibold">
+                {g.market === 'US' ? '🇺🇸' : '🇰🇷'} {g.name}
+              </span>
+            </div>
+          ))}
+        </div>
+
+        <div className="h-72 w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={chartData} margin={{ top: 10, right: 10, left: 10, bottom: 0 }}>
+              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+              <XAxis dataKey="month" stroke="#94a3b8" tick={{ fontSize: 12 }} />
+              <YAxis
+                stroke="#94a3b8"
+                tickFormatter={(v) => formatCompactAxis(v, 'KRW')}
+                tick={{ fontSize: 11 }}
+              />
+              <Tooltip
+                content={({ active, payload, label }) => {
+                  if (active && payload && payload.length) {
+                    const totalDiv = payload.reduce((acc, p) => acc + (Number(p.value) || 0), 0);
+                    return (
+                      <div className="bg-slate-900 text-white p-3.5 rounded-xl shadow-2xl text-xs space-y-2 min-w-[220px] border border-slate-800">
+                        <div className="flex items-center justify-between border-b border-slate-700/80 pb-1.5">
+                          <span className="font-bold text-slate-100 text-sm">
+                            {selectedYear} {label} 합계
+                          </span>
+                          <span className="font-extrabold text-emerald-400 text-sm">
+                            {formatMoney(totalDiv, 'KRW')}
+                          </span>
+                        </div>
+                        <div className="space-y-1.5 pt-0.5">
+                          {payload
+                            .filter((p) => Number(p.value) > 0)
+                            .map((p, pIdx) => {
+                              const val = Number(p.value);
+                              const ratio = totalDiv > 0 ? ((val / totalDiv) * 100).toFixed(1) : '0';
+                              return (
+                                <div key={pIdx} className="flex items-center justify-between gap-3 text-slate-300">
+                                  <div className="flex items-center gap-1.5 truncate max-w-[130px]">
+                                    <span
+                                      className="w-2.5 h-2.5 rounded-full flex-shrink-0"
+                                      style={{ backgroundColor: p.color }}
+                                    ></span>
+                                    <span className="truncate">{p.name}</span>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 font-mono">
+                                    <span className="text-white font-semibold">
+                                      {formatMoney(val, 'KRW')}
+                                    </span>
+                                    <span className="text-slate-400 text-[10px]">({ratio}%)</span>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                        </div>
+                      </div>
+                    );
+                  }
+                  return null;
+                }}
+              />
+              {data.groups.map((g, idx) => (
+                <Bar
+                  key={g.id}
+                  dataKey={g.name}
+                  name={g.name}
+                  stackId="overview"
+                  fill={GROUP_COLORS[idx % GROUP_COLORS.length]}
+                  maxBarSize={38}
+                />
+              ))}
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+    </div>
+  );
+};

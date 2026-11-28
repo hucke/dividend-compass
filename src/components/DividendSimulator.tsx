@@ -1,0 +1,1104 @@
+import React, { useState, useEffect } from 'react';
+import {
+  Calculator,
+  Plus,
+  Trash2,
+  Calendar,
+  Coins,
+  TrendingUp,
+  Percent,
+  Search,
+  CheckCircle,
+  History,
+  FolderPlus,
+  X,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown
+} from 'lucide-react';
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip
+} from 'recharts';
+import {
+  PortfolioItem,
+  PortfolioGroup,
+  PortfolioSimulateResult,
+  PortfolioHistoryResult,
+  StockSearchResult,
+  MarketType
+} from '../types';
+import { PortfolioHistory } from './PortfolioHistory';
+import { PortfolioDartAlerts } from './PortfolioDartAlerts';
+import { formatMoney, formatCompactAxis } from '../utils/format';
+
+const STOCK_COLORS = [
+  '#10b981', // emerald-500
+  '#6366f1', // indigo-500
+  '#f59e0b', // amber-500
+  '#8b5cf6', // violet-500
+  '#06b6d4', // cyan-500
+  '#ec4899', // pink-500
+  '#3b82f6', // blue-500
+  '#14b8a6', // teal-500
+  '#f97316', // orange-500
+  '#84cc16', // lime-500
+];
+
+interface DividendSimulatorProps {
+  onSelectStock: (code: string) => void;
+  afterTax: boolean;
+  setAfterTax: (val: boolean) => void;
+  selectedGroupId?: string | null;
+  onGroupChange?: (groupId: string) => void;
+}
+
+export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
+  onSelectStock,
+  afterTax,
+  setAfterTax,
+  selectedGroupId,
+  onGroupChange
+}) => {
+  const [groups, setGroups] = useState<PortfolioGroup[]>([]);
+  const [activeGroupId, setActiveGroupId] = useState<string>('');
+  const [groupsLoaded, setGroupsLoaded] = useState(false);
+
+  // 새 그룹 생성 폼 상태
+  const [showNewGroupForm, setShowNewGroupForm] = useState(false);
+  const [newGroupName, setNewGroupName] = useState('');
+  const [newGroupMarket, setNewGroupMarket] = useState<MarketType>('KR');
+
+  const [activeSubTab, setActiveSubTab] = useState<'calendar' | 'history'>('calendar');
+  const [result, setResult] = useState<PortfolioSimulateResult | null>(null);
+  const [selectedYear, setSelectedYear] = useState<string>('');
+  const [historyResult, setHistoryResult] = useState<PortfolioHistoryResult | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [saveSuccess, setSaveSuccess] = useState(false);
+
+  // 종목 추가 검색 상태
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<StockSearchResult[]>([]);
+  const [showSearch, setShowSearch] = useState(false);
+
+  // 보유 종목 테이블 정렬 상태
+  type SortKey =
+    | 'name'
+    | 'quantity'
+    | 'currentPrice'
+    | 'totalValue'
+    | 'weight'
+    | 'dps'
+    | 'yield'
+    | 'annualDividend';
+  const [sortConfig, setSortConfig] = useState<{
+    key: SortKey;
+    direction: 'asc' | 'desc';
+  } | null>(null);
+
+  const handleSort = (key: SortKey) => {
+    setSortConfig((prev) => {
+      if (!prev || prev.key !== key) {
+        return { key, direction: key === 'name' ? 'asc' : 'desc' };
+      }
+      if (key === 'name') {
+        if (prev.direction === 'asc') return { key, direction: 'desc' };
+        return null;
+      } else {
+        if (prev.direction === 'desc') return { key, direction: 'asc' };
+        return null;
+      }
+    });
+  };
+
+  const renderSortIcon = (key: SortKey) => {
+    if (!sortConfig || sortConfig.key !== key) {
+      return <ArrowUpDown className="w-3 h-3 text-slate-300 group-hover:text-slate-500 transition-colors" />;
+    }
+    return sortConfig.direction === 'asc' ? (
+      <ArrowUp className="w-3 h-3 text-emerald-600" />
+    ) : (
+      <ArrowDown className="w-3 h-3 text-emerald-600" />
+    );
+  };
+
+  // 1. 마운트 시 서버에서 포트폴리오 그룹 불러오기
+  useEffect(() => {
+    const loadGroups = async () => {
+      try {
+        const res = await fetch('/api/portfolio/groups');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (Array.isArray(data.groups) && data.groups.length > 0) {
+          setGroups(data.groups);
+          const initialId =
+            selectedGroupId && data.groups.some((g: PortfolioGroup) => g.id === selectedGroupId)
+              ? selectedGroupId
+              : data.activeGroupId || data.groups[0].id;
+          setActiveGroupId(initialId);
+          setGroupsLoaded(true);
+        }
+      } catch (e) {
+        console.error('그룹 불러오기 실패:', e);
+      }
+    };
+    loadGroups();
+  }, [selectedGroupId]);
+
+  const activeGroup = groups.find((g) => g.id === activeGroupId) || groups[0] || null;
+  const items = activeGroup?.items || [];
+  const activeMarket: MarketType = activeGroup?.market || 'KR';
+  const activeCurrency = activeMarket === 'US' ? 'USD' : 'KRW';
+
+  // 서버에 그룹 전체 저장
+  const saveGroupsToServer = async (updatedGroups: PortfolioGroup[], nextActiveId?: string) => {
+    try {
+      await fetch('/api/portfolio/groups', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          activeGroupId: nextActiveId || activeGroupId,
+          groups: updatedGroups
+        })
+      });
+      setSaveSuccess(true);
+      setTimeout(() => setSaveSuccess(false), 2000);
+    } catch (e) {
+      console.error('그룹 저장 실패:', e);
+    }
+  };
+
+  // 현재 활성 그룹의 종목 리스트 업데이트 헬퍼
+  const updateActiveGroupItems = (newItems: PortfolioItem[]) => {
+    const updatedGroups = groups.map((g) =>
+      g.id === activeGroupId ? { ...g, items: newItems } : g
+    );
+    setGroups(updatedGroups);
+    saveGroupsToServer(updatedGroups);
+  };
+
+  // 시뮬레이션 API 호출
+  const runSimulation = async (
+    currentItems: PortfolioItem[],
+    market: MarketType,
+    isAfterTax: boolean
+  ) => {
+    if (currentItems.length === 0) {
+      setResult(null);
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await fetch('/api/portfolio/simulate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: currentItems, market, afterTax: isAfterTax })
+      });
+      const data = await res.json();
+      setResult(data);
+      if (data.availableYears && data.availableYears.length > 0) {
+        setSelectedYear((prev) => {
+          if (prev && data.availableYears.includes(prev)) return prev;
+          return data.currentYear || data.availableYears[data.availableYears.length - 1];
+        });
+      }
+    } catch (err) {
+      console.error('시뮬레이션 실패:', err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // 보유 종목 배당 이력 API 호출
+  const fetchHistory = async (
+    currentItems: PortfolioItem[],
+    market: MarketType,
+    isAfterTax: boolean
+  ) => {
+    if (currentItems.length === 0) {
+      setHistoryResult(null);
+      return;
+    }
+    setHistoryLoading(true);
+    try {
+      const res = await fetch('/api/portfolio/history', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: currentItems, market, afterTax: isAfterTax })
+      });
+      const data = await res.json();
+      setHistoryResult(data);
+    } catch (err) {
+      console.error('배당 이력 조회 실패:', err);
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!groupsLoaded || !activeGroup) return;
+    runSimulation(items, activeMarket, afterTax);
+    if (activeSubTab === 'history') {
+      fetchHistory(items, activeMarket, afterTax);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groupsLoaded, activeGroupId, items, activeMarket, afterTax, activeSubTab]);
+
+  // 현재 그룹 시장(KR/US)에 맞춰 종목 검색
+  useEffect(() => {
+    if (!searchQuery.trim()) {
+      setSearchResults([]);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(
+          `/api/search?q=${encodeURIComponent(searchQuery.trim())}&market=${activeMarket}`
+        );
+        const data = await res.json();
+        setSearchResults(data.results || []);
+      } catch (err) {
+        console.error(err);
+      }
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [searchQuery, activeMarket]);
+
+  // 그룹 전환
+  const handleSelectGroup = (id: string) => {
+    setActiveGroupId(id);
+    setShowSearch(false);
+    setSearchQuery('');
+    onGroupChange?.(id);
+    saveGroupsToServer(groups, id);
+  };
+
+  // 새 그룹 생성
+  const handleCreateGroup = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newGroupName.trim()) return;
+    const newId = `group-${Date.now()}`;
+    const newGroup: PortfolioGroup = {
+      id: newId,
+      name: newGroupName.trim(),
+      market: newGroupMarket,
+      items: []
+    };
+    const updatedGroups = [...groups, newGroup];
+    setGroups(updatedGroups);
+    setActiveGroupId(newId);
+    setNewGroupName('');
+    setShowNewGroupForm(false);
+    saveGroupsToServer(updatedGroups, newId);
+  };
+
+  // 그룹 삭제
+  const handleDeleteGroup = (id: string) => {
+    if (groups.length <= 1) {
+      alert('최소 1개의 포트폴리오 그룹은 유지해야 합니다.');
+      return;
+    }
+    const target = groups.find((g) => g.id === id);
+    if (!window.confirm(`'${target?.name}' 그룹을 삭제하시겠습니까?`)) return;
+
+    const updatedGroups = groups.filter((g) => g.id !== id);
+    const nextId = id === activeGroupId ? updatedGroups[0].id : activeGroupId;
+    setGroups(updatedGroups);
+    setActiveGroupId(nextId);
+    saveGroupsToServer(updatedGroups, nextId);
+  };
+
+  const handleAddStock = (stock: StockSearchResult) => {
+    if (items.some((i) => i.code === stock.code)) {
+      alert('이미 해당 그룹에 존재하는 종목입니다.');
+      return;
+    }
+    const newItems = [
+      ...items,
+      { code: stock.code, name: stock.name, quantity: 10, includedInCalendar: true }
+    ];
+    updateActiveGroupItems(newItems);
+    setSearchQuery('');
+    setShowSearch(false);
+  };
+
+  const handleToggleCalendar = (code: string) => {
+    const newItems = items.map((item) =>
+      item.code === code
+        ? { ...item, includedInCalendar: item.includedInCalendar === false ? true : false }
+        : item
+    );
+    updateActiveGroupItems(newItems);
+  };
+
+  const handleToggleAllCalendar = (checked: boolean) => {
+    const newItems = items.map((item) => ({ ...item, includedInCalendar: checked }));
+    updateActiveGroupItems(newItems);
+  };
+
+  const handleUpdateQuantity = (code: string, newQty: number) => {
+    if (newQty < 1) return;
+    const newItems = items.map((item) =>
+      item.code === code ? { ...item, quantity: newQty } : item
+    );
+    updateActiveGroupItems(newItems);
+  };
+
+  const handleRemoveItem = (code: string) => {
+    const newItems = items.filter((item) => item.code !== code);
+    updateActiveGroupItems(newItems);
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* 1. 포트폴리오 그룹 선택 바 */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {groups.map((g) => {
+              const isActive = g.id === activeGroupId;
+              return (
+                <div
+                  key={g.id}
+                  className={`inline-flex items-center rounded-xl border text-xs font-semibold transition-all ${
+                    isActive
+                      ? g.market === 'US'
+                        ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                        : 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  <button
+                    onClick={() => handleSelectGroup(g.id)}
+                    className="px-3.5 py-2 flex items-center gap-1.5"
+                  >
+                    <span>{g.market === 'US' ? '🇺🇸' : '🇰🇷'}</span>
+                    <span>{g.name}</span>
+                    <span
+                      className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                        isActive ? 'bg-white/20 text-white' : 'bg-slate-200/70 text-slate-600'
+                      }`}
+                    >
+                      {g.market === 'US' ? 'USD' : 'KRW'}
+                    </span>
+                  </button>
+                  {groups.length > 1 && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDeleteGroup(g.id);
+                      }}
+                      className={`pr-2.5 pl-1 py-2 opacity-60 hover:opacity-100 ${
+                        isActive ? 'text-white' : 'text-slate-400 hover:text-red-500'
+                      }`}
+                      title="그룹 삭제"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+
+            <button
+              onClick={() => setShowNewGroupForm(!showNewGroupForm)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-dashed border-slate-300 text-xs font-semibold text-slate-600 hover:border-emerald-500 hover:text-emerald-700 hover:bg-emerald-50/50 transition-all"
+            >
+              <FolderPlus className="w-4 h-4" />
+              새 그룹 만들기
+            </button>
+          </div>
+
+          {/* 세전 / 세후 실수령액 토글 */}
+          <div className="flex items-center gap-2 bg-slate-100 p-1 rounded-xl text-xs font-semibold">
+            <button
+              onClick={() => setAfterTax(false)}
+              className={`px-3 py-1.5 rounded-lg transition-all ${
+                !afterTax
+                  ? 'bg-white text-slate-900 shadow-sm font-bold'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              세전 기준
+            </button>
+            <button
+              onClick={() => setAfterTax(true)}
+              className={`px-3 py-1.5 rounded-lg transition-all ${
+                afterTax
+                  ? 'bg-amber-500 text-white shadow-sm font-bold'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}
+              title={
+                activeMarket === 'US'
+                  ? '미국 배당소득세 15.0% 차감 후 실수령액'
+                  : '국내 배당소득세 15.4% 차감 후 실수령액'
+              }
+            >
+              세후 실수령액 ({activeMarket === 'US' ? '-15%' : '-15.4%'})
+            </button>
+          </div>
+        </div>
+
+        {/* 새 그룹 생성 인라인 폼 */}
+        {showNewGroupForm && (
+          <form
+            onSubmit={handleCreateGroup}
+            className="mt-4 pt-4 border-t border-slate-100 flex flex-wrap items-center gap-3"
+          >
+            <input
+              type="text"
+              value={newGroupName}
+              onChange={(e) => setNewGroupName(e.target.value)}
+              placeholder="새 포트폴리오 이름 (예: 연금저축, 미국 직투 계좌)"
+              className="flex-1 min-w-[200px] px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              autoFocus
+            />
+            <div className="inline-flex rounded-lg border border-slate-300 overflow-hidden text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setNewGroupMarket('KR')}
+                className={`px-3 py-2 flex items-center gap-1 ${
+                  newGroupMarket === 'KR'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                🇰🇷 국내 전용 (₩)
+              </button>
+              <button
+                type="button"
+                onClick={() => setNewGroupMarket('US')}
+                className={`px-3 py-2 flex items-center gap-1 ${
+                  newGroupMarket === 'US'
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                🇺🇸 미국 전용 ($)
+              </button>
+            </div>
+            <button
+              type="submit"
+              className="px-4 py-2 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800"
+            >
+              생성하기
+            </button>
+          </form>
+        )}
+      </div>
+
+      {/* 2. 상단 소개 & 요약 카드 */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <Calculator className="w-5 h-5 text-emerald-600" />
+              <h2 className="text-xl font-bold text-slate-900">
+                {activeGroup?.name || '나의 포트폴리오'} & 배당 분석
+              </h2>
+              <span
+                className={`text-[11px] font-bold px-2 py-0.5 rounded-md border ${
+                  activeMarket === 'US'
+                    ? 'bg-blue-50 text-blue-700 border-blue-200'
+                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                }`}
+              >
+                {activeMarket === 'US' ? '🇺🇸 미국 전용 ($ USD)' : '🇰🇷 국내 전용 (₩ KRW)'}
+              </span>
+              {saveSuccess && (
+                <span className="flex items-center gap-1 text-xs text-emerald-600 font-semibold bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200 animate-pulse">
+                  <CheckCircle className="w-3.5 h-3.5" /> 서버에 안전하게 저장됨
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-400 mt-1">
+              {activeMarket === 'US'
+                ? '미국 주식 및 ETF를 달러($) 기준으로 관리하며, [종합 배당 현황]에서 원화 환산 통합 조회가 가능합니다.'
+                : '국내 주식 및 ETF를 원화(₩) 기준으로 관리하며, 서버에 자동 저장되어 모든 브라우저에서 동일하게 유지됩니다.'}
+            </p>
+          </div>
+
+          <button
+            onClick={() => setShowSearch(!showSearch)}
+            className="flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl shadow-sm transition-all"
+          >
+            <Plus className="w-4 h-4" />
+            {activeMarket === 'US' ? '미국 종목 추가' : '국내 종목 추가'}
+          </button>
+        </div>
+
+        {/* 종목 추가 검색 폼 (현재 그룹 시장 전용) */}
+        {showSearch && (
+          <div className="bg-slate-50 border border-emerald-200 rounded-xl p-4 mb-6 transition-all">
+            <div className="relative max-w-md">
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={
+                  activeMarket === 'US'
+                    ? '미국 티커 또는 종목명 검색 (예: SCHD, O, AAPL, 리얼티인컴)'
+                    : '국내 종목명, ETF 또는 코드 검색 (예: 삼성전자, TIGER 미국배당)'
+                }
+                className="w-full pl-9 pr-4 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                autoFocus
+              />
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+            </div>
+
+            {searchResults.length > 0 && (
+              <div className="mt-2 bg-white border border-slate-200 rounded-lg shadow-md max-h-48 overflow-y-auto divide-y divide-slate-100">
+                {searchResults.map((stock) => (
+                  <button
+                    key={stock.code}
+                    onClick={() => handleAddStock(stock)}
+                    className="w-full px-3 py-2 text-left hover:bg-emerald-50 flex items-center justify-between text-xs"
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className="font-medium text-slate-800">{stock.name}</span>
+                      <span className="text-[10px] px-1.5 py-0.5 bg-slate-100 text-slate-600 rounded">
+                        {stock.market}
+                      </span>
+                    </div>
+                    <span className="font-mono text-slate-400">{stock.ticker || stock.code}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 요약 지표 */}
+        {result && (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 border-t border-slate-100 pt-6">
+            <div className="bg-slate-50 rounded-xl p-4 border border-slate-200/80">
+              <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-1">
+                <span>총 투자 평가금 ({activeCurrency})</span>
+                <Coins className="w-4 h-4 text-slate-400" />
+              </div>
+              <div className="text-2xl font-bold text-slate-900">
+                {formatMoney(result.totalInvestment, activeCurrency)}
+              </div>
+            </div>
+
+            <div className="bg-emerald-50 rounded-xl p-4 border border-emerald-200">
+              <div className="flex items-center justify-between text-emerald-800 text-xs font-semibold mb-1">
+                <span>
+                  연간 예상 총 배당금 ({afterTax ? '세후 실수령' : '세전'})
+                </span>
+                <TrendingUp className="w-4 h-4 text-emerald-600" />
+              </div>
+              <div className="text-2xl font-extrabold text-emerald-700">
+                {formatMoney(result.totalAnnualDividend, activeCurrency)}
+              </div>
+              <div className="text-[11px] text-emerald-600/90 mt-1">
+                월평균 약 {formatMoney(result.totalAnnualDividend / 12, activeCurrency)}
+              </div>
+            </div>
+
+            <div className="bg-slate-50 rounded-xl p-4 border border-slate-200/80">
+              <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-1">
+                <span>
+                  포트폴리오 배당수익률 ({afterTax ? '세후' : '세전'})
+                </span>
+                <Percent className="w-4 h-4 text-amber-500" />
+              </div>
+              <div className="text-2xl font-bold text-slate-900">
+                {result.portfolioYield.toFixed(2)}%
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 3. 보유 종목 목록 테이블 */}
+      <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
+        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Coins className="w-4 h-4 text-emerald-600" />
+            <h3 className="font-bold text-slate-900 text-base">보유 종목 목록</h3>
+          </div>
+          <span className="text-xs text-slate-400">
+            수량 및 캘린더 포함 체크 시 자동 저장 및 재계산됩니다
+          </span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm text-left">
+            <thead className="bg-slate-50 text-slate-500 font-medium text-xs border-b border-slate-100">
+              <tr>
+                <th className="px-4 py-3 text-center w-20">
+                  <label className="inline-flex flex-col items-center gap-1 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={items.length > 0 && items.every((i) => i.includedInCalendar !== false)}
+                      onChange={(e) => handleToggleAllCalendar(e.target.checked)}
+                      className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                      title="월별 배당 캘린더 전체 포함/제외"
+                    />
+                    <span className="text-[10px] text-slate-500 font-medium">캘린더</span>
+                  </label>
+                </th>
+                <th className="px-4 py-3">
+                  <button
+                    type="button"
+                    onClick={() => handleSort('name')}
+                    className={`group inline-flex items-center gap-1 hover:text-slate-900 transition-colors ${
+                      sortConfig?.key === 'name' ? 'text-emerald-700 font-bold' : ''
+                    }`}
+                  >
+                    <span>종목명</span>
+                    {renderSortIcon('name')}
+                  </button>
+                </th>
+                <th className="px-4 py-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => handleSort('quantity')}
+                    className={`group inline-flex items-center justify-end gap-1 hover:text-slate-900 transition-colors ${
+                      sortConfig?.key === 'quantity' ? 'text-emerald-700 font-bold' : ''
+                    }`}
+                  >
+                    <span>보유 수량</span>
+                    {renderSortIcon('quantity')}
+                  </button>
+                </th>
+                <th className="px-4 py-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => handleSort('currentPrice')}
+                    className={`group inline-flex items-center justify-end gap-1 hover:text-slate-900 transition-colors ${
+                      sortConfig?.key === 'currentPrice' ? 'text-emerald-700 font-bold' : ''
+                    }`}
+                  >
+                    <span>현재가</span>
+                    {renderSortIcon('currentPrice')}
+                  </button>
+                </th>
+                <th className="px-4 py-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => handleSort('totalValue')}
+                    className={`group inline-flex items-center justify-end gap-1 hover:text-slate-900 transition-colors ${
+                      sortConfig?.key === 'totalValue' ? 'text-emerald-700 font-bold' : ''
+                    }`}
+                  >
+                    <span>투자 평가금</span>
+                    {renderSortIcon('totalValue')}
+                  </button>
+                </th>
+                <th className="px-4 py-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => handleSort('weight')}
+                    className={`group inline-flex items-center justify-end gap-1 hover:text-slate-900 transition-colors ${
+                      sortConfig?.key === 'weight' ? 'text-emerald-700 font-bold' : ''
+                    }`}
+                  >
+                    <span>투자 비중</span>
+                    {renderSortIcon('weight')}
+                  </button>
+                </th>
+                <th className="px-4 py-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => handleSort('dps')}
+                    className={`group inline-flex items-center justify-end gap-1 hover:text-slate-900 transition-colors ${
+                      sortConfig?.key === 'dps' ? 'text-emerald-700 font-bold' : ''
+                    }`}
+                  >
+                    <span>주당 배당금</span>
+                    {renderSortIcon('dps')}
+                  </button>
+                </th>
+                <th className="px-4 py-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => handleSort('yield')}
+                    className={`group inline-flex items-center justify-end gap-1 hover:text-slate-900 transition-colors ${
+                      sortConfig?.key === 'yield' ? 'text-emerald-700 font-bold' : ''
+                    }`}
+                  >
+                    <span>배당수익률</span>
+                    {renderSortIcon('yield')}
+                  </button>
+                </th>
+                <th className="px-4 py-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => handleSort('annualDividend')}
+                    className={`group inline-flex items-center justify-end gap-1 hover:text-slate-900 transition-colors ${
+                      sortConfig?.key === 'annualDividend' ? 'text-emerald-700 font-bold' : ''
+                    }`}
+                  >
+                    <span>연간 배당금 ({afterTax ? '세후' : '세전'})</span>
+                    {renderSortIcon('annualDividend')}
+                  </button>
+                </th>
+                <th className="px-4 py-3 text-center w-14">관리</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 text-slate-700">
+              {loading && (!result || result.items.length === 0) ? (
+                <tr>
+                  <td colSpan={10} className="py-12 text-center text-slate-400">
+                    데이터를 불러오는 중...
+                  </td>
+                </tr>
+              ) : result && result.items && result.items.length > 0 ? (
+                (() => {
+                  // 원래 순서 기반 종목별 고유 색상 맵 (정렬 시에도 캘린더와 색상 일치 유지)
+                  const colorMap = new Map<string, string>();
+                  result.items.forEach((s, idx) => {
+                    colorMap.set(s.code, STOCK_COLORS[idx % STOCK_COLORS.length]);
+                  });
+
+                  const sortedItems = [...result.items];
+                  if (sortConfig) {
+                    const { key, direction } = sortConfig;
+                    const dir = direction === 'asc' ? 1 : -1;
+                    sortedItems.sort((a, b) => {
+                      if (key === 'name') {
+                        return a.name.localeCompare(b.name, 'ko') * dir;
+                      }
+                      const getVal = (item: typeof a) => {
+                        if (key === 'weight') {
+                          return result.totalInvestment > 0
+                            ? (item.totalValue / result.totalInvestment) * 100
+                            : 0;
+                        }
+                        return Number(item[key] || 0);
+                      };
+                      return (getVal(a) - getVal(b)) * dir;
+                    });
+                  }
+
+                  return sortedItems.map((stock) => {
+                    const weight =
+                      result.totalInvestment > 0
+                        ? (stock.totalValue / result.totalInvestment) * 100
+                        : 0;
+                    const stockColor = colorMap.get(stock.code) || STOCK_COLORS[0];
+                    const isIncluded = stock.includedInCalendar !== false;
+                    const cur = stock.currency || activeCurrency;
+
+                  return (
+                    <tr
+                      key={stock.code}
+                      className={`transition-colors ${
+                        isIncluded ? 'hover:bg-slate-50/50' : 'bg-slate-50/60 opacity-55'
+                      }`}
+                    >
+                      <td className="px-4 py-4 text-center">
+                        <input
+                          type="checkbox"
+                          checked={isIncluded}
+                          onChange={() => handleToggleCalendar(stock.code)}
+                          className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                          title="월별 배당 캘린더에 포함 여부"
+                        />
+                      </td>
+                      <td className="px-4 py-4">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className="w-2.5 h-2.5 rounded-full flex-shrink-0"
+                            style={{ backgroundColor: stockColor }}
+                          ></span>
+                          <button
+                            type="button"
+                            onClick={() => onSelectStock(stock.code)}
+                            className="text-left group cursor-pointer"
+                            title={`${stock.name} 배당 상세 조회`}
+                          >
+                            <div className="font-semibold text-slate-900 group-hover:text-emerald-700 group-hover:underline transition-colors">
+                              {stock.name}
+                            </div>
+                            <div className="text-xs font-mono text-slate-400">{stock.code}</div>
+                          </button>
+                        </div>
+                      </td>
+                      <td className="px-4 py-4 text-right whitespace-nowrap">
+                        <input
+                          type="number"
+                          min="1"
+                          value={stock.quantity}
+                          onChange={(e) =>
+                            handleUpdateQuantity(stock.code, parseInt(e.target.value, 10) || 1)
+                          }
+                          className="w-16 px-2 py-1 text-right text-xs border border-slate-300 rounded font-semibold focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                        />
+                        <span className="ml-1 text-xs text-slate-500">주</span>
+                      </td>
+                      <td className="px-4 py-4 text-right whitespace-nowrap">
+                        {formatMoney(stock.currentPrice, cur)}
+                      </td>
+                      <td className="px-4 py-4 text-right font-semibold text-slate-800 whitespace-nowrap">
+                        {formatMoney(stock.totalValue, cur)}
+                      </td>
+                      <td className="px-4 py-4 text-right whitespace-nowrap">
+                        <div className="flex flex-col items-end gap-1">
+                          <span className="text-xs font-bold text-slate-700">
+                            {weight.toFixed(1)}%
+                          </span>
+                          <div className="w-16 h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                            <div
+                              className="h-full rounded-full transition-all duration-300"
+                              style={{
+                                width: `${Math.min(weight, 100)}%`,
+                                backgroundColor: stockColor
+                              }}
+                            ></div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-4 py-4 text-right text-emerald-700 font-medium whitespace-nowrap">
+                        {formatMoney(stock.dps, cur)}
+                      </td>
+                      <td className="px-4 py-4 text-right font-medium whitespace-nowrap">
+                        {stock.yield ? `${stock.yield.toFixed(2)}%` : '-'}
+                      </td>
+                      <td className="px-4 py-4 text-right font-bold text-slate-900 whitespace-nowrap">
+                        {formatMoney(stock.annualDividend, cur)}
+                      </td>
+                      <td className="px-4 py-4 text-center">
+                        <button
+                          onClick={() => handleRemoveItem(stock.code)}
+                          className="p-1 text-slate-400 hover:text-red-500 transition-colors"
+                          title="종목 삭제"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                });
+                })()
+              ) : (
+                <tr>
+                  <td colSpan={10} className="py-12 text-center text-slate-400">
+                    등록된 종목이 없습니다. 우측 상단의 '종목 추가' 버튼을 눌러 주식을 등록해보세요.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* 3-1. 국내 보유종목 OpenDART 최신 배당 공시 알림 */}
+      {activeMarket === 'KR' && items.length > 0 && (
+        <PortfolioDartAlerts
+          codes={items.map((i) => i.code)}
+          onSelectStock={onSelectStock}
+        />
+      )}
+
+      {/* 4. 서브 탭: 월별 배당 캘린더 vs 보유종목 배당 이력 */}
+      <div className="flex border-b border-slate-200 gap-4">
+        <button
+          onClick={() => setActiveSubTab('calendar')}
+          className={`pb-3 text-sm font-bold flex items-center gap-2 border-b-2 transition-colors ${
+            activeSubTab === 'calendar'
+              ? 'border-emerald-600 text-emerald-700'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <Calendar className="w-4 h-4" />
+          월별 배당 캘린더
+        </button>
+        <button
+          onClick={() => setActiveSubTab('history')}
+          className={`pb-3 text-sm font-bold flex items-center gap-2 border-b-2 transition-colors ${
+            activeSubTab === 'history'
+              ? 'border-emerald-600 text-emerald-700'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <History className="w-4 h-4" />
+          보유종목 연도별 배당 이력 & 수령액 내역
+        </button>
+      </div>
+
+      {/* 탭 1: 월별 배당 캘린더 */}
+      {activeSubTab === 'calendar' && result && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between mb-4 gap-3">
+            <div className="flex items-center gap-2">
+              <Calendar className="w-5 h-5 text-purple-600" />
+              <h3 className="font-bold text-slate-900 text-base">
+                월별 배당 캘린더 ({activeCurrency} · {afterTax ? '세후' : '세전'})
+              </h3>
+            </div>
+
+            {result.availableYears && result.availableYears.length > 0 && (
+              <div className="inline-flex p-1 bg-slate-100 rounded-xl text-xs font-semibold gap-1">
+                {result.availableYears.map((yr) => (
+                  <button
+                    key={yr}
+                    onClick={() => setSelectedYear(yr)}
+                    className={`px-3 py-1.5 rounded-lg transition-all ${
+                      selectedYear === yr
+                        ? 'bg-purple-600 text-white shadow-sm font-bold'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {yr}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {(() => {
+            const chartData =
+              result.yearlyMonthlyDividends && selectedYear && result.yearlyMonthlyDividends[selectedYear]
+                ? result.yearlyMonthlyDividends[selectedYear]
+                : result.monthlyDividends || [];
+            const yearTotal = chartData.reduce((acc, cur) => acc + (cur.dividend || 0), 0);
+
+            return (
+              <>
+                <div className="flex flex-wrap items-center justify-between bg-purple-50/60 border border-purple-100 rounded-xl px-4 py-2.5 mb-4 text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-purple-900">
+                      {selectedYear || '최근'} 연간 총 배당 수령액:
+                    </span>
+                    <span className="font-extrabold text-purple-700 text-sm">
+                      {formatMoney(yearTotal, activeCurrency)}
+                    </span>
+                    <span className="text-purple-500 text-[11px]">
+                      (월평균 약 {formatMoney(yearTotal / 12, activeCurrency)})
+                    </span>
+                  </div>
+                  <div className="text-[11px] font-medium text-slate-500">
+                    {selectedYear === '2026년' ? (
+                      <span className="text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                        2026년 실제 지급 이력 반영 (미도래 12월 0원)
+                      </span>
+                    ) : selectedYear?.includes('예상') ? (
+                      <span className="text-amber-700 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
+                        2027년 컨센서스 기반 연간 예상 분배 스케줄
+                      </span>
+                    ) : (
+                      <span className="text-slate-400">
+                        상단 연도 버튼을 클릭하여 과거 및 예상 월별 흐름을 조회할 수 있습니다
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* 종목별 색상 범례 */}
+                {result.items && result.items.some((s) => s.includedInCalendar !== false) && (
+                  <div className="flex flex-wrap items-center gap-3 mb-4 text-xs font-medium bg-slate-50 p-3 rounded-xl border border-slate-100">
+                    <span className="text-slate-400 text-[11px]">캘린더 포함 종목:</span>
+                    {result.items.map((stock, idx) =>
+                      stock.includedInCalendar !== false ? (
+                        <div key={stock.code} className="flex items-center gap-1.5">
+                          <span
+                            className="w-3 h-3 rounded-sm shadow-sm flex-shrink-0"
+                            style={{ backgroundColor: STOCK_COLORS[idx % STOCK_COLORS.length] }}
+                          ></span>
+                          <span className="text-slate-700 font-semibold">{stock.name}</span>
+                        </div>
+                      ) : null
+                    )}
+                  </div>
+                )}
+
+                <div className="h-72 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={chartData} margin={{ top: 10, right: 10, left: 10, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+                      <XAxis dataKey="month" stroke="#94a3b8" tick={{ fontSize: 12 }} />
+                      <YAxis
+                        stroke="#94a3b8"
+                        tickFormatter={(v) => formatCompactAxis(v, activeCurrency)}
+                        tick={{ fontSize: 11 }}
+                      />
+                      <Tooltip
+                        content={({ active, payload, label }) => {
+                          if (active && payload && payload.length) {
+                            const totalDiv = payload.reduce(
+                              (acc, p) => acc + (Number(p.value) || 0),
+                              0
+                            );
+                            return (
+                              <div className="bg-slate-900 text-white p-3.5 rounded-xl shadow-2xl text-xs space-y-2 min-w-[210px] border border-slate-800">
+                                <div className="flex items-center justify-between border-b border-slate-700/80 pb-1.5">
+                                  <span className="font-bold text-slate-100 text-sm">
+                                    {selectedYear ? `${selectedYear} ${label}` : label} 총 배당금
+                                  </span>
+                                  <span className="font-extrabold text-emerald-400 text-sm">
+                                    {formatMoney(totalDiv, activeCurrency)}
+                                  </span>
+                                </div>
+                                <div className="space-y-1.5 pt-0.5">
+                                  {payload
+                                    .filter((p) => Number(p.value) > 0)
+                                    .map((p, pIdx) => {
+                                      const val = Number(p.value);
+                                      const ratio =
+                                        totalDiv > 0 ? ((val / totalDiv) * 100).toFixed(1) : '0';
+                                      return (
+                                        <div
+                                          key={pIdx}
+                                          className="flex items-center justify-between gap-3 text-slate-300"
+                                        >
+                                          <div className="flex items-center gap-1.5 truncate max-w-[120px]">
+                                            <span
+                                              className="w-2.5 h-2.5 rounded-full flex-shrink-0"
+                                              style={{ backgroundColor: p.color }}
+                                            ></span>
+                                            <span className="truncate">{p.name}</span>
+                                          </div>
+                                          <div className="flex items-center gap-1.5 font-mono">
+                                            <span className="text-white font-semibold">
+                                              {formatMoney(val, activeCurrency)}
+                                            </span>
+                                            <span className="text-slate-400 text-[10px]">
+                                              ({ratio}%)
+                                            </span>
+                                          </div>
+                                        </div>
+                                      );
+                                    })}
+                                </div>
+                              </div>
+                            );
+                          }
+                          return null;
+                        }}
+                      />
+                      {result.items.map((stock, idx) =>
+                        stock.includedInCalendar !== false ? (
+                          <Bar
+                            key={stock.code}
+                            dataKey={stock.name}
+                            name={stock.name}
+                            stackId="dividend"
+                            fill={STOCK_COLORS[idx % STOCK_COLORS.length]}
+                            maxBarSize={38}
+                          />
+                        ) : null
+                      )}
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </>
+            );
+          })()}
+        </div>
+      )}
+
+      {/* 탭 2: 보유종목 배당 이력 */}
+      {activeSubTab === 'history' && (
+        <PortfolioHistory data={historyResult} loading={historyLoading} />
+      )}
+    </div>
+  );
+};

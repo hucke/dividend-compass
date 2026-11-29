@@ -543,11 +543,34 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                 </div>
               </div>
 
-              {/* 계좌 탭 목록 */}
-              <div className="flex flex-wrap items-center gap-2">
-                {visibleGroups.map((g) => {
-                  const isActive = g.id === activeGroupId;
-                  const brokerLabel = normalizeBrokerName(g.broker);
+              {/* 증권사별 계좌 탭 목록 (증권사마다 별도 줄로 표시) */}
+              <div className="space-y-2">
+                {(() => {
+                  const brokerEntries: [string, PortfolioGroup[]][] = [];
+                  const brokerMap = new Map<string, PortfolioGroup[]>();
+                  visibleGroups.forEach((g) => {
+                    const bName = normalizeBrokerName(g.broker);
+                    if (!brokerMap.has(bName)) {
+                      const arr: PortfolioGroup[] = [];
+                      brokerMap.set(bName, arr);
+                      brokerEntries.push([bName, arr]);
+                    }
+                    brokerMap.get(bName)!.push(g);
+                  });
+
+                  return brokerEntries.map(([bName, brokerGroups]) => (
+                    <div
+                      key={bName}
+                      className="flex flex-wrap items-center gap-2 py-1 border-b border-slate-50 last:border-b-0"
+                    >
+                      <span className="inline-flex items-center gap-1 min-w-[104px] px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-bold shrink-0">
+                        <Building2 className="w-3.5 h-3.5 text-slate-500" />
+                        {bName}
+                      </span>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {brokerGroups.map((g) => {
+                          const isActive = g.id === activeGroupId;
                   return (
                     <div
                       key={g.id}
@@ -564,15 +587,6 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                         className="pl-3.5 pr-2 py-2 flex items-center gap-1.5"
                       >
                         <span>{g.market === 'US' ? '🇺🇸' : '🇰🇷'}</span>
-                        {brokerLabel !== '미지정' && (
-                          <span
-                            className={`text-[10px] px-1.5 py-0.5 rounded font-bold ${
-                              isActive ? 'bg-white/20 text-white' : 'bg-white text-slate-700 border border-slate-200'
-                            }`}
-                          >
-                            {brokerLabel}
-                          </span>
-                        )}
                         <span>{g.name}</span>
                         {g.accountType && (
                           <span
@@ -621,18 +635,24 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                       )}
                     </div>
                   );
-                })}
+                        })}
+                      </div>
+                    </div>
+                  ));
+                })()}
 
-                <button
-                  onClick={() => {
-                    setEditingGroupId(null);
-                    setShowNewGroupForm(!showNewGroupForm);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-dashed border-slate-300 text-xs font-semibold text-slate-600 hover:border-emerald-500 hover:text-emerald-700 hover:bg-emerald-50/50 transition-all"
-                >
-                  <FolderPlus className="w-4 h-4" />
-                  새 계좌 추가
-                </button>
+                <div className="pt-1">
+                  <button
+                    onClick={() => {
+                      setEditingGroupId(null);
+                      setShowNewGroupForm(!showNewGroupForm);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-dashed border-slate-300 text-xs font-semibold text-slate-600 hover:border-emerald-500 hover:text-emerald-700 hover:bg-emerald-50/50 transition-all"
+                  >
+                    <FolderPlus className="w-4 h-4" />
+                    새 계좌 추가
+                  </button>
+                </div>
               </div>
             </>
           );

@@ -1128,6 +1128,16 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                     const dir = direction === 'asc' ? 1 : -1;
                     sortedItems.sort((a, b) => {
                       if (key === 'name') {
+                        const isUsStock =
+                          activeMarket === 'US' ||
+                          a.currency === 'USD' ||
+                          b.currency === 'USD';
+                        if (isUsStock) {
+                          const tickerA = a.code.split('.')[0].trim().toUpperCase();
+                          const tickerB = b.code.split('.')[0].trim().toUpperCase();
+                          const cmp = tickerA.localeCompare(tickerB, 'en');
+                          return (cmp !== 0 ? cmp : a.code.localeCompare(b.code, 'en')) * dir;
+                        }
                         return a.name.localeCompare(b.name, 'ko') * dir;
                       }
                       const getVal = (item: typeof a) => {

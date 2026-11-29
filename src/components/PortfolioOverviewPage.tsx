@@ -143,7 +143,7 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
             <div className="flex items-center gap-2.5 flex-wrap">
               <Globe className="w-6 h-6 text-indigo-600" />
               <h1 className="text-xl font-bold text-slate-900">
-                종합 배당 현황 (국내 + 미국 원화 환산 통합)
+                종합 현황
               </h1>
               <span className="text-xs px-2.5 py-0.5 bg-indigo-50 text-indigo-700 font-bold rounded-full border border-indigo-200">
                 실시간 환율 1 USD = {data.exchangeRate.toLocaleString()}원

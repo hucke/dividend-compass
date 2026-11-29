@@ -16,7 +16,8 @@ import {
   ArrowUp,
   ArrowDown,
   Building2,
-  Pencil
+  Pencil,
+  ArrowRightLeft
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -140,6 +141,13 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
 
   // 증권사 필터
   const [selectedBrokerFilter, setSelectedBrokerFilter] = useState<string>('ALL');
+
+  // 계좌 간 종목 이동 모달 상태
+  const [movingStock, setMovingStock] = useState<{
+    code: string;
+    name: string;
+    quantity: number;
+  } | null>(null);
 
   const [activeSubTab, setActiveSubTab] = useState<'calendar' | 'history'>('calendar');
   const [result, setResult] = useState<PortfolioSimulateResult | null>(null);
@@ -463,6 +471,54 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
   const handleRemoveItem = (code: string) => {
     const newItems = items.filter((item) => item.code !== code);
     updateActiveGroupItems(newItems);
+  };
+
+  const handleMoveItem = (targetGroupId: string) => {
+    if (!movingStock || !activeGroup) return;
+    const sourceItem = items.find((i) => i.code === movingStock.code);
+    const targetGroup = groups.find((g) => g.id === targetGroupId);
+    if (!sourceItem || !targetGroup) return;
+
+    const alreadyInTarget = (targetGroup.items || []).some((i) => i.code === sourceItem.code);
+    if (alreadyInTarget) {
+      const targetBroker = normalizeBrokerName(targetGroup.broker);
+      const targetLabel =
+        targetBroker !== '미지정' ? `${targetBroker} · ${targetGroup.name}` : targetGroup.name;
+      if (
+        !window.confirm(
+          `'${targetLabel}' 계좌에 이미 ${movingStock.name} 종목이 있습니다. 보유 수량(${sourceItem.quantity}주)을 합산하여 이동할까요?`
+        )
+      ) {
+        return;
+      }
+    }
+
+    const updatedGroups = groups.map((g) => {
+      if (g.id === activeGroup.id) {
+        return {
+          ...g,
+          items: (g.items || []).filter((i) => i.code !== sourceItem.code)
+        };
+      }
+      if (g.id === targetGroupId) {
+        const exists = (g.items || []).some((i) => i.code === sourceItem.code);
+        return {
+          ...g,
+          items: exists
+            ? (g.items || []).map((i) =>
+                i.code === sourceItem.code
+                  ? { ...i, quantity: (Number(i.quantity) || 0) + (Number(sourceItem.quantity) || 0) }
+                  : i
+              )
+            : [...(g.items || []), sourceItem]
+        };
+      }
+      return g;
+    });
+
+    setGroups(updatedGroups);
+    setMovingStock(null);
+    saveGroupsToServer(updatedGroups, activeGroupId);
   };
 
   return (
@@ -1168,14 +1224,32 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                       <td className="px-4 py-4 text-right font-bold text-slate-900 whitespace-nowrap">
                         {formatMoney(stock.annualDividend, cur)}
                       </td>
-                      <td className="px-4 py-4 text-center">
-                        <button
-                          onClick={() => handleRemoveItem(stock.code)}
-                          className="p-1 text-slate-400 hover:text-red-500 transition-colors"
-                          title="종목 삭제"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                      <td className="px-4 py-4 text-center whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          {groups.some((g) => g.id !== activeGroupId && g.market === activeMarket) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setMovingStock({
+                                  code: stock.code,
+                                  name: stock.name,
+                                  quantity: stock.quantity
+                                })
+                              }
+                              className="p-1 text-slate-400 hover:text-indigo-600 transition-colors"
+                              title="다른 계좌로 종목 이동"
+                            >
+                              <ArrowRightLeft className="w-4 h-4" />
+                            </button>
+                          )}
+                          <button
+                            onClick={() => handleRemoveItem(stock.code)}
+                            className="p-1 text-slate-400 hover:text-red-500 transition-colors"
+                            title="종목 삭제"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1401,6 +1475,78 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
       {/* 탭 2: 보유종목 배당 이력 */}
       {activeSubTab === 'history' && (
         <PortfolioHistory data={historyResult} loading={historyLoading} />
+      )}
+
+      {/* 계좌 간 종목 이동 모달 */}
+      {movingStock && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => setMovingStock(null)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-md w-full p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <ArrowRightLeft className="w-4 h-4 text-indigo-600" />
+                  다른 계좌로 종목 이동
+                </h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  <span className="font-semibold text-slate-800">{movingStock.name}</span> (
+                  {movingStock.quantity.toLocaleString()}주)을 이동할{' '}
+                  {activeMarket === 'US' ? '미국' : '국내'} 계좌를 선택하세요.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMovingStock(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2 max-h-72 overflow-y-auto">
+              {groups
+                .filter((g) => g.id !== activeGroupId && g.market === activeMarket)
+                .map((g) => {
+                  const bName = normalizeBrokerName(g.broker);
+                  const hasSameStock = (g.items || []).some((i) => i.code === movingStock.code);
+                  return (
+                    <button
+                      key={g.id}
+                      type="button"
+                      onClick={() => handleMoveItem(g.id)}
+                      className="w-full text-left px-3.5 py-2.5 rounded-xl border border-slate-200 hover:border-indigo-400 hover:bg-indigo-50/50 transition-all flex items-center justify-between gap-2"
+                    >
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {bName !== '미지정' && (
+                          <span className="text-[11px] px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-bold">
+                            {bName}
+                          </span>
+                        )}
+                        <span className="text-sm font-bold text-slate-900">{g.name}</span>
+                        {g.accountType && (
+                          <span
+                            className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold ${getAccountTypeBadgeClass(
+                              g.accountType
+                            )}`}
+                          >
+                            {getAccountTypeLabel(g.accountType)}
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[11px] font-medium text-slate-500 shrink-0">
+                        {hasSameStock ? '보유중 (수량 합산)' : `${(g.items || []).length}종목`}
+                      </span>
+                    </button>
+                  );
+                })}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

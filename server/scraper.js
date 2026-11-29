@@ -329,34 +329,27 @@ export async function searchStocks(query, market = 'ALL') {
       console.warn('ETF search error:', e.message);
     }
 
-    // 2) 일반 주식 자동완성 검색
+    // 2) 일반 주식 자동완성 검색 (네이버 증권 신규 자동완성 API)
     try {
-      const encoded = iconv.encode(q, 'euc-kr');
-      let urlEncoded = '';
-      for (let i = 0; i < encoded.length; i++) {
-        urlEncoded += '%' + encoded[i].toString(16).toUpperCase();
-      }
+      const url = `https://ac.stock.naver.com/ac?q=${encodeURIComponent(q)}&target=stock`;
+      const res = await axios.get(url, { headers: HEADERS, timeout: 4000 });
 
-      const url = `https://ac.finance.naver.com/ac?q=${urlEncoded}&q_enc=euc-kr&st=111&frm=stock&r_format=json&r_enc=utf-8`;
-      const res = await axios.get(url, { headers: HEADERS, timeout: 3000 });
-      
-      if (res.data && res.data.items && res.data.items.length > 0) {
-        for (const item of res.data.items[0]) {
-          if (item && item.length >= 2) {
-            if (!results.some(r => r.code === item[0])) {
-              results.push({
-                code: item[0],
-                ticker: item[0],
-                name: item[1],
-                market: item[2] || 'KOSPI',
-                region: 'KR'
-              });
-            }
+      const krItems = res.data?.items || [];
+      for (const item of krItems) {
+        if (item && item.code && item.name && (item.nationCode === 'KOR' || !item.nationCode)) {
+          if (!results.some(r => r.code === item.code)) {
+            results.push({
+              code: item.code,
+              ticker: item.code,
+              name: item.name,
+              market: item.typeCode || 'KOSPI',
+              region: 'KR'
+            });
           }
         }
       }
     } catch (err) {
-      // ignore
+      console.warn('KR stock search error:', err.message);
     }
 
     // 3) 국내 폴백 기본 종목 리스트

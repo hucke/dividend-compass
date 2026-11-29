@@ -489,6 +489,8 @@ app.get('/api/portfolio/overview', async (req, res) => {
       groupSummaries.push({
         id: group.id,
         name: group.name,
+        broker: group.broker || '미지정',
+        accountType: group.accountType || 'GENERAL',
         market: group.market,
         currency: sim.currency,
         itemCount: (group.items || []).length,
@@ -499,7 +501,7 @@ app.get('/api/portfolio/overview', async (req, res) => {
         portfolioYield: sim.portfolioYield
       });
 
-      // 연도별 월별 배당금을 원화 환산하여 그룹 이름으로 스택 누적
+      // 연도별 월별 배당금을 원화 환산하여 그룹 ID(중복 방지)로 스택 누적
       (sim.availableYears || []).forEach(yr => {
         yearSet.add(yr);
         if (!combinedYearlyMap[yr]) {
@@ -512,11 +514,38 @@ app.get('/api/portfolio/overview', async (req, res) => {
         months.forEach((mObj, idx) => {
           const valKrw = Math.round((mObj.dividend || 0) * mult);
           combinedYearlyMap[yr][idx].dividend += valKrw;
-          combinedYearlyMap[yr][idx][group.name] =
-            (combinedYearlyMap[yr][idx][group.name] || 0) + valKrw;
+          combinedYearlyMap[yr][idx][group.id] =
+            (combinedYearlyMap[yr][idx][group.id] || 0) + valKrw;
         });
       });
     }
+
+    // 증권사별 요약 집계
+    const brokerMap = new Map();
+    for (const g of groupSummaries) {
+      const bKey = g.broker || '미지정';
+      if (!brokerMap.has(bKey)) {
+        brokerMap.set(bKey, {
+          broker: bKey,
+          accountCount: 0,
+          itemCount: 0,
+          totalInvestmentKrw: 0,
+          totalAnnualDividendKrw: 0,
+          portfolioYield: 0
+        });
+      }
+      const entry = brokerMap.get(bKey);
+      entry.accountCount += 1;
+      entry.itemCount += g.itemCount;
+      entry.totalInvestmentKrw += g.totalInvestmentKrw;
+      entry.totalAnnualDividendKrw += g.totalAnnualDividendKrw;
+    }
+    const brokerSummaries = Array.from(brokerMap.values()).map((b) => ({
+      ...b,
+      portfolioYield: b.totalInvestmentKrw > 0
+        ? Number(((b.totalAnnualDividendKrw / b.totalInvestmentKrw) * 100).toFixed(2))
+        : 0
+    }));
 
     const availableYears = Array.from(yearSet).sort((a, b) => a.localeCompare(b));
     const defaultYear = availableYears.includes('2026년')
@@ -540,6 +569,7 @@ app.get('/api/portfolio/overview', async (req, res) => {
         usDividendKrw
       },
       groups: groupSummaries,
+      brokerSummaries,
       availableYears,
       currentYear: defaultYear,
       yearlyMonthlyDividends: combinedYearlyMap
@@ -739,20 +769,29 @@ app.get('/api/portfolio/calendar', async (req, res) => {
     const fx = await getUsdKrwRate();
     const exchangeRate = fx.rate || 1350;
 
-    // 모든 그룹에서 보유 종목 수집 (동일 종목 코드가 여러 그룹에 있으면 수량 합산)
+    // 모든 그룹에서 보유 종목 수집 (동일 종목 코드가 여러 그룹에 있으면 수량 합산 + 계좌 메타데이터 보존)
     const holdingMap = new Map();
     groups.forEach((g) => {
+      const accountMeta = {
+        broker: g.broker || '미지정',
+        accountName: g.name,
+        accountType: g.accountType || 'GENERAL',
+        quantity: 0
+      };
       (g.items || []).forEach((item) => {
         if (!item.code || !item.quantity) return;
         const key = `${g.market}:${item.code}`;
         if (holdingMap.has(key)) {
-          holdingMap.get(key).quantity += item.quantity;
+          const existing = holdingMap.get(key);
+          existing.quantity += item.quantity;
+          existing.accounts.push({ ...accountMeta, quantity: item.quantity });
         } else {
           holdingMap.set(key, {
             code: item.code,
             name: item.name || item.code,
             market: g.market || 'KR',
-            quantity: item.quantity
+            quantity: item.quantity,
+            accounts: [{ ...accountMeta, quantity: item.quantity }]
           });
         }
       });
@@ -970,14 +1009,38 @@ app.get('/api/portfolio/calendar', async (req, res) => {
       })
     );
 
+    // 각 이벤트에 보유 증권사/계좌 정보 연결
+    const metaByHolding = new Map();
+    holdingMap.forEach((h) => {
+      const uniqueBrokers = Array.from(new Set(h.accounts.map((a) => a.broker)));
+      const brokerLabel =
+        uniqueBrokers.length === 1
+          ? uniqueBrokers[0]
+          : `${uniqueBrokers[0]} 외 ${uniqueBrokers.length - 1}곳`;
+      const accountLabel = h.accounts
+        .map((a) => (a.broker && a.broker !== '미지정' ? `${a.broker} · ${a.accountName}` : a.accountName))
+        .join(', ');
+      metaByHolding.set(`${h.market}:${h.code}`, {
+        broker: brokerLabel,
+        accountName: accountLabel,
+        accountType: h.accounts[0]?.accountType || 'GENERAL'
+      });
+    });
+
+    const enrichedEvents = events.map((ev) => {
+      const meta = metaByHolding.get(`${ev.market}:${ev.code}`);
+      return meta ? { ...ev, ...meta } : ev;
+    });
+
     // 날짜 오름차순 정렬
-    events.sort((a, b) => a.date.localeCompare(b.date));
+    enrichedEvents.sort((a, b) => a.date.localeCompare(b.date));
 
     res.json({
       dartConfigured,
       afterTax,
       exchangeRate,
-      events
+      exchangeUpdatedAt: fx.updatedAt,
+      events: enrichedEvents
     });
   } catch (err) {
     console.error('Calendar API error:', err);

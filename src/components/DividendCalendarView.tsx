@@ -587,6 +587,9 @@ export const DividendCalendarView: React.FC<DividendCalendarViewProps> = ({
                         {ev.name}
                       </button>
                       <span className="ml-1.5 text-xs text-slate-400">{ev.code}</span>
+                      {ev.accountName && (
+                        <div className="text-[11px] text-slate-500 mt-0.5">{ev.accountName}</div>
+                      )}
                     </td>
                     <td className="py-3 px-4 text-right text-slate-600 whitespace-nowrap">
                       {ev.quantity.toLocaleString()}주

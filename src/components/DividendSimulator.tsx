@@ -14,7 +14,9 @@ import {
   X,
   ArrowUpDown,
   ArrowUp,
-  ArrowDown
+  ArrowDown,
+  Building2,
+  Pencil
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -31,11 +33,19 @@ import {
   PortfolioSimulateResult,
   PortfolioHistoryResult,
   StockSearchResult,
-  MarketType
+  MarketType,
+  AccountType
 } from '../types';
 import { PortfolioHistory } from './PortfolioHistory';
 import { PortfolioDartAlerts } from './PortfolioDartAlerts';
 import { formatMoney, formatCompactAxis } from '../utils/format';
+import {
+  BROKER_PRESETS,
+  ACCOUNT_TYPE_OPTIONS,
+  getAccountTypeLabel,
+  getAccountTypeBadgeClass,
+  normalizeBrokerName
+} from '../utils/accounts';
 
 const STOCK_COLORS = [
   '#10b981', // emerald-500
@@ -69,10 +79,23 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
   const [activeGroupId, setActiveGroupId] = useState<string>('');
   const [groupsLoaded, setGroupsLoaded] = useState(false);
 
-  // 새 그룹 생성 폼 상태
+  // 새 계좌(그룹) 생성 폼 상태
   const [showNewGroupForm, setShowNewGroupForm] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
   const [newGroupMarket, setNewGroupMarket] = useState<MarketType>('KR');
+  const [newGroupBroker, setNewGroupBroker] = useState<string>(BROKER_PRESETS[0]);
+  const [newGroupCustomBroker, setNewGroupCustomBroker] = useState<string>('');
+  const [newGroupAccountType, setNewGroupAccountType] = useState<AccountType>('GENERAL');
+
+  // 기존 계좌(그룹) 수정 폼 상태
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
+  const [editGroupName, setEditGroupName] = useState('');
+  const [editGroupBroker, setEditGroupBroker] = useState<string>(BROKER_PRESETS[0]);
+  const [editGroupCustomBroker, setEditGroupCustomBroker] = useState('');
+  const [editGroupAccountType, setEditGroupAccountType] = useState<AccountType>('GENERAL');
+
+  // 증권사 필터
+  const [selectedBrokerFilter, setSelectedBrokerFilter] = useState<string>('ALL');
 
   const [activeSubTab, setActiveSubTab] = useState<'calendar' | 'history'>('calendar');
   const [result, setResult] = useState<PortfolioSimulateResult | null>(null);
@@ -279,23 +302,66 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
     saveGroupsToServer(groups, id);
   };
 
-  // 새 그룹 생성
+  // 새 계좌(그룹) 생성
   const handleCreateGroup = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newGroupName.trim()) return;
+    const resolvedBroker =
+      newGroupBroker === '__CUSTOM__'
+        ? newGroupCustomBroker.trim() || '미지정'
+        : newGroupBroker;
     const newId = `group-${Date.now()}`;
     const newGroup: PortfolioGroup = {
       id: newId,
       name: newGroupName.trim(),
+      broker: resolvedBroker,
+      accountType: newGroupAccountType,
       market: newGroupMarket,
       items: []
     };
     const updatedGroups = [...groups, newGroup];
     setGroups(updatedGroups);
     setActiveGroupId(newId);
+    setSelectedBrokerFilter('ALL');
     setNewGroupName('');
+    setNewGroupCustomBroker('');
     setShowNewGroupForm(false);
     saveGroupsToServer(updatedGroups, newId);
+  };
+
+  // 기존 계좌(그룹) 정보 수정 시작
+  const handleStartEditGroup = (g: PortfolioGroup) => {
+    const brokerName = normalizeBrokerName(g.broker);
+    const isPreset = (BROKER_PRESETS as readonly string[]).includes(brokerName);
+    setEditingGroupId(g.id);
+    setEditGroupName(g.name);
+    setEditGroupBroker(isPreset ? brokerName : brokerName === '미지정' ? BROKER_PRESETS[0] : '__CUSTOM__');
+    setEditGroupCustomBroker(!isPreset && brokerName !== '미지정' ? brokerName : '');
+    setEditGroupAccountType(g.accountType || 'GENERAL');
+    setShowNewGroupForm(false);
+  };
+
+  // 기존 계좌(그룹) 정보 저장
+  const handleSaveEditGroup = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingGroupId || !editGroupName.trim()) return;
+    const resolvedBroker =
+      editGroupBroker === '__CUSTOM__'
+        ? editGroupCustomBroker.trim() || '미지정'
+        : editGroupBroker;
+    const updatedGroups = groups.map((g) =>
+      g.id === editingGroupId
+        ? {
+            ...g,
+            name: editGroupName.trim(),
+            broker: resolvedBroker,
+            accountType: editGroupAccountType
+          }
+        : g
+    );
+    setGroups(updatedGroups);
+    setEditingGroupId(null);
+    saveGroupsToServer(updatedGroups, activeGroupId);
   };
 
   // 그룹 삭제
@@ -357,106 +423,221 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* 1. 포트폴리오 그룹 선택 바 */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            {groups.map((g) => {
-              const isActive = g.id === activeGroupId;
-              return (
-                <div
-                  key={g.id}
-                  className={`inline-flex items-center rounded-xl border text-xs font-semibold transition-all ${
-                    isActive
-                      ? g.market === 'US'
-                        ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                        : 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
-                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                  }`}
-                >
+      {/* 1. 증권사 및 계좌(포트폴리오 그룹) 선택 바 */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
+        {/* 증권사별 필터 바 */}
+        {(() => {
+          const brokerList = Array.from(new Set(groups.map((g) => normalizeBrokerName(g.broker))));
+          const visibleGroups =
+            selectedBrokerFilter === 'ALL'
+              ? groups
+              : groups.filter((g) => normalizeBrokerName(g.broker) === selectedBrokerFilter);
+
+          return (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 mr-1">
+                    <Building2 className="w-3.5 h-3.5" />
+                    증권사:
+                  </span>
                   <button
-                    onClick={() => handleSelectGroup(g.id)}
-                    className="px-3.5 py-2 flex items-center gap-1.5"
+                    onClick={() => setSelectedBrokerFilter('ALL')}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors ${
+                      selectedBrokerFilter === 'ALL'
+                        ? 'bg-slate-900 text-white'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
                   >
-                    <span>{g.market === 'US' ? '🇺🇸' : '🇰🇷'}</span>
-                    <span>{g.name}</span>
-                    <span
-                      className={`text-[10px] px-1.5 py-0.2 rounded-full ${
-                        isActive ? 'bg-white/20 text-white' : 'bg-slate-200/70 text-slate-600'
-                      }`}
-                    >
-                      {g.market === 'US' ? 'USD' : 'KRW'}
-                    </span>
+                    전체 ({groups.length})
                   </button>
-                  {groups.length > 1 && (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleDeleteGroup(g.id);
-                      }}
-                      className={`pr-2.5 pl-1 py-2 opacity-60 hover:opacity-100 ${
-                        isActive ? 'text-white' : 'text-slate-400 hover:text-red-500'
-                      }`}
-                      title="그룹 삭제"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
+                  {brokerList.map((b) => {
+                    const cnt = groups.filter((g) => normalizeBrokerName(g.broker) === b).length;
+                    return (
+                      <button
+                        key={b}
+                        onClick={() => setSelectedBrokerFilter(b)}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors ${
+                          selectedBrokerFilter === b
+                            ? 'bg-slate-900 text-white'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }`}
+                      >
+                        {b} ({cnt})
+                      </button>
+                    );
+                  })}
                 </div>
-              );
-            })}
 
-            <button
-              onClick={() => setShowNewGroupForm(!showNewGroupForm)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-dashed border-slate-300 text-xs font-semibold text-slate-600 hover:border-emerald-500 hover:text-emerald-700 hover:bg-emerald-50/50 transition-all"
-            >
-              <FolderPlus className="w-4 h-4" />
-              새 그룹 만들기
-            </button>
-          </div>
+                {/* 세전 / 세후 실수령액 토글 */}
+                <div className="flex items-center gap-2 bg-slate-100 p-1 rounded-xl text-xs font-semibold">
+                  <button
+                    onClick={() => setAfterTax(false)}
+                    className={`px-3 py-1.5 rounded-lg transition-all ${
+                      !afterTax
+                        ? 'bg-white text-slate-900 shadow-sm font-bold'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    세전 기준
+                  </button>
+                  <button
+                    onClick={() => setAfterTax(true)}
+                    className={`px-3 py-1.5 rounded-lg transition-all ${
+                      afterTax
+                        ? 'bg-amber-500 text-white shadow-sm font-bold'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                    title={
+                      activeMarket === 'US'
+                        ? '미국 배당소득세 15.0% 차감 후 실수령액'
+                        : '국내 배당소득세 15.4% 차감 후 실수령액'
+                    }
+                  >
+                    세후 실수령액 ({activeMarket === 'US' ? '-15%' : '-15.4%'})
+                  </button>
+                </div>
+              </div>
 
-          {/* 세전 / 세후 실수령액 토글 */}
-          <div className="flex items-center gap-2 bg-slate-100 p-1 rounded-xl text-xs font-semibold">
-            <button
-              onClick={() => setAfterTax(false)}
-              className={`px-3 py-1.5 rounded-lg transition-all ${
-                !afterTax
-                  ? 'bg-white text-slate-900 shadow-sm font-bold'
-                  : 'text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              세전 기준
-            </button>
-            <button
-              onClick={() => setAfterTax(true)}
-              className={`px-3 py-1.5 rounded-lg transition-all ${
-                afterTax
-                  ? 'bg-amber-500 text-white shadow-sm font-bold'
-                  : 'text-slate-500 hover:text-slate-800'
-              }`}
-              title={
-                activeMarket === 'US'
-                  ? '미국 배당소득세 15.0% 차감 후 실수령액'
-                  : '국내 배당소득세 15.4% 차감 후 실수령액'
-              }
-            >
-              세후 실수령액 ({activeMarket === 'US' ? '-15%' : '-15.4%'})
-            </button>
-          </div>
-        </div>
+              {/* 계좌 탭 목록 */}
+              <div className="flex flex-wrap items-center gap-2">
+                {visibleGroups.map((g) => {
+                  const isActive = g.id === activeGroupId;
+                  const brokerLabel = normalizeBrokerName(g.broker);
+                  return (
+                    <div
+                      key={g.id}
+                      className={`inline-flex items-center rounded-xl border text-xs font-semibold transition-all ${
+                        isActive
+                          ? g.market === 'US'
+                            ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                            : 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      <button
+                        onClick={() => handleSelectGroup(g.id)}
+                        className="pl-3.5 pr-2 py-2 flex items-center gap-1.5"
+                      >
+                        <span>{g.market === 'US' ? '🇺🇸' : '🇰🇷'}</span>
+                        {brokerLabel !== '미지정' && (
+                          <span
+                            className={`text-[10px] px-1.5 py-0.5 rounded font-bold ${
+                              isActive ? 'bg-white/20 text-white' : 'bg-white text-slate-700 border border-slate-200'
+                            }`}
+                          >
+                            {brokerLabel}
+                          </span>
+                        )}
+                        <span>{g.name}</span>
+                        {g.accountType && (
+                          <span
+                            className={`text-[10px] px-1.5 py-0.5 rounded border ${
+                              isActive
+                                ? 'bg-white/15 text-white border-white/30'
+                                : getAccountTypeBadgeClass(g.accountType)
+                            }`}
+                          >
+                            {getAccountTypeLabel(g.accountType)}
+                          </span>
+                        )}
+                        <span
+                          className={`text-[10px] px-1.5 py-0.5 rounded-full ${
+                            isActive ? 'bg-white/20 text-white' : 'bg-slate-200/70 text-slate-600'
+                          }`}
+                        >
+                          {g.market === 'US' ? 'USD' : 'KRW'}
+                        </span>
+                      </button>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleStartEditGroup(g);
+                        }}
+                        className={`px-1 py-2 opacity-60 hover:opacity-100 ${
+                          isActive ? 'text-white' : 'text-slate-400 hover:text-slate-700'
+                        }`}
+                        title="계좌 정보 수정"
+                      >
+                        <Pencil className="w-3 h-3" />
+                      </button>
+                      {groups.length > 1 && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteGroup(g.id);
+                          }}
+                          className={`pr-2.5 pl-1 py-2 opacity-60 hover:opacity-100 ${
+                            isActive ? 'text-white' : 'text-slate-400 hover:text-red-500'
+                          }`}
+                          title="계좌 삭제"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
 
-        {/* 새 그룹 생성 인라인 폼 */}
+                <button
+                  onClick={() => {
+                    setEditingGroupId(null);
+                    setShowNewGroupForm(!showNewGroupForm);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-dashed border-slate-300 text-xs font-semibold text-slate-600 hover:border-emerald-500 hover:text-emerald-700 hover:bg-emerald-50/50 transition-all"
+                >
+                  <FolderPlus className="w-4 h-4" />
+                  새 계좌 추가
+                </button>
+              </div>
+            </>
+          );
+        })()}
+
+        {/* 새 계좌 생성 인라인 폼 */}
         {showNewGroupForm && (
           <form
             onSubmit={handleCreateGroup}
-            className="mt-4 pt-4 border-t border-slate-100 flex flex-wrap items-center gap-3"
+            className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2.5"
           >
+            <select
+              value={newGroupBroker}
+              onChange={(e) => setNewGroupBroker(e.target.value)}
+              className="px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            >
+              {BROKER_PRESETS.map((b) => (
+                <option key={b} value={b}>
+                  {b}
+                </option>
+              ))}
+              <option value="__CUSTOM__">기타 (직접 입력)</option>
+            </select>
+            {newGroupBroker === '__CUSTOM__' && (
+              <input
+                type="text"
+                value={newGroupCustomBroker}
+                onChange={(e) => setNewGroupCustomBroker(e.target.value)}
+                placeholder="증권사명 직접 입력"
+                className="w-36 px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            )}
+            <select
+              value={newGroupAccountType}
+              onChange={(e) => setNewGroupAccountType(e.target.value as AccountType)}
+              className="px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            >
+              {ACCOUNT_TYPE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
             <input
               type="text"
               value={newGroupName}
               onChange={(e) => setNewGroupName(e.target.value)}
-              placeholder="새 포트폴리오 이름 (예: 연금저축, 미국 직투 계좌)"
-              className="flex-1 min-w-[200px] px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              placeholder="계좌 별칭 (예: 중개형 ISA, 미국배당 계좌)"
+              className="flex-1 min-w-[180px] px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
               autoFocus
             />
             <div className="inline-flex rounded-lg border border-slate-300 overflow-hidden text-xs font-semibold">
@@ -469,7 +650,7 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                     : 'bg-white text-slate-600 hover:bg-slate-50'
                 }`}
               >
-                🇰🇷 국내 전용 (₩)
+                🇰🇷 국내 (₩)
               </button>
               <button
                 type="button"
@@ -480,7 +661,7 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                     : 'bg-white text-slate-600 hover:bg-slate-50'
                 }`}
               >
-                🇺🇸 미국 전용 ($)
+                🇺🇸 미국 ($)
               </button>
             </div>
             <button
@@ -488,6 +669,69 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
               className="px-4 py-2 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800"
             >
               생성하기
+            </button>
+          </form>
+        )}
+
+        {/* 기존 계좌 정보 수정 인라인 폼 */}
+        {editingGroupId && (
+          <form
+            onSubmit={handleSaveEditGroup}
+            className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2.5 bg-slate-50 p-3 rounded-xl"
+          >
+            <span className="text-xs font-bold text-slate-700">계좌 정보 수정:</span>
+            <select
+              value={editGroupBroker}
+              onChange={(e) => setEditGroupBroker(e.target.value)}
+              className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            >
+              {BROKER_PRESETS.map((b) => (
+                <option key={b} value={b}>
+                  {b}
+                </option>
+              ))}
+              <option value="__CUSTOM__">기타 (직접 입력)</option>
+            </select>
+            {editGroupBroker === '__CUSTOM__' && (
+              <input
+                type="text"
+                value={editGroupCustomBroker}
+                onChange={(e) => setEditGroupCustomBroker(e.target.value)}
+                placeholder="증권사명 직접 입력"
+                className="w-36 px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            )}
+            <select
+              value={editGroupAccountType}
+              onChange={(e) => setEditGroupAccountType(e.target.value as AccountType)}
+              className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            >
+              {ACCOUNT_TYPE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              value={editGroupName}
+              onChange={(e) => setEditGroupName(e.target.value)}
+              placeholder="계좌 별칭"
+              className="flex-1 min-w-[160px] px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              autoFocus
+            />
+            <button
+              type="submit"
+              className="px-3.5 py-1.5 bg-emerald-600 text-white text-xs font-semibold rounded-lg hover:bg-emerald-700"
+            >
+              저장
+            </button>
+            <button
+              type="button"
+              onClick={() => setEditingGroupId(null)}
+              className="px-3 py-1.5 bg-white border border-slate-300 text-slate-600 text-xs font-semibold rounded-lg hover:bg-slate-100"
+            >
+              취소
             </button>
           </form>
         )}

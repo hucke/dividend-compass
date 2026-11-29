@@ -19,6 +19,11 @@ import {
 } from 'recharts';
 import { PortfolioOverviewResult } from '../types';
 import { formatMoney, formatCompactAxis } from '../utils/format';
+import {
+  getAccountTypeLabel,
+  getAccountTypeBadgeClass,
+  normalizeBrokerName
+} from '../utils/accounts';
 
 const GROUP_COLORS = [
   '#10b981', // emerald
@@ -237,14 +242,28 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
                     className="hover:bg-slate-50/70 cursor-pointer transition-colors group"
                   >
                     <td className="px-6 py-4">
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex items-center gap-2.5 flex-wrap">
                         <span
                           className="w-3 h-3 rounded-full flex-shrink-0"
                           style={{ backgroundColor: color }}
                         ></span>
+                        {normalizeBrokerName(g.broker) !== '미지정' && (
+                          <span className="text-[11px] px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold border border-slate-200">
+                            {g.broker}
+                          </span>
+                        )}
                         <span className="font-bold text-slate-900 group-hover:text-indigo-700">
                           {g.name}
                         </span>
+                        {g.accountType && (
+                          <span
+                            className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold ${getAccountTypeBadgeClass(
+                              g.accountType
+                            )}`}
+                          >
+                            {getAccountTypeLabel(g.accountType)}
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="px-4 py-4 text-center">
@@ -290,6 +309,43 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
           </table>
         </div>
       </div>
+
+      {/* 2-1. 증권사별 합산 요약 */}
+      {data.brokerSummaries && data.brokerSummaries.length > 0 && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
+          <div className="flex items-center justify-between mb-4">
+            <h3 className="text-base font-bold text-slate-900">증권사별 자산 · 배당 요약</h3>
+            <span className="text-xs text-slate-500">원화 환산 합산 기준</span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {data.brokerSummaries.map((b) => (
+              <div
+                key={b.broker}
+                className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 flex flex-col justify-between gap-2"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-slate-900 text-sm">{b.broker}</span>
+                  <span className="text-[11px] font-semibold text-slate-500 bg-white px-2 py-0.5 rounded-full border border-slate-200">
+                    계좌 {b.accountCount}개 · {b.itemCount}종목
+                  </span>
+                </div>
+                <div className="flex items-baseline justify-between pt-1">
+                  <span className="text-xs text-slate-500">연 예상 배당금</span>
+                  <span className="text-base font-bold text-indigo-700">
+                    {formatMoney(b.totalAnnualDividendKrw, 'KRW')}
+                  </span>
+                </div>
+                <div className="flex items-baseline justify-between text-xs text-slate-600">
+                  <span>총 투자금</span>
+                  <span className="font-semibold">
+                    {formatMoney(b.totalInvestmentKrw, 'KRW')} ({b.portfolioYield.toFixed(2)}%)
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* 3. 통합 월별 배당 캘린더 (원화 환산 스택 바) */}
       <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
@@ -347,7 +403,9 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
                 style={{ backgroundColor: GROUP_COLORS[idx % GROUP_COLORS.length] }}
               ></span>
               <span className="text-slate-700 font-semibold">
-                {g.market === 'US' ? '🇺🇸' : '🇰🇷'} {g.name}
+                {g.market === 'US' ? '🇺🇸' : '🇰🇷'}{' '}
+                {normalizeBrokerName(g.broker) !== '미지정' ? `${g.broker} · ` : ''}
+                {g.name}
               </span>
             </div>
           ))}
@@ -408,16 +466,20 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
                   return null;
                 }}
               />
-              {data.groups.map((g, idx) => (
-                <Bar
-                  key={g.id}
-                  dataKey={g.name}
-                  name={g.name}
-                  stackId="overview"
-                  fill={GROUP_COLORS[idx % GROUP_COLORS.length]}
-                  maxBarSize={38}
-                />
-              ))}
+              {data.groups.map((g, idx) => {
+                const displayName =
+                  normalizeBrokerName(g.broker) !== '미지정' ? `${g.broker} · ${g.name}` : g.name;
+                return (
+                  <Bar
+                    key={g.id}
+                    dataKey={g.id}
+                    name={displayName}
+                    stackId="overview"
+                    fill={GROUP_COLORS[idx % GROUP_COLORS.length]}
+                    maxBarSize={38}
+                  />
+                );
+              })}
             </BarChart>
           </ResponsiveContainer>
         </div>

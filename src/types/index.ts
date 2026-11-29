@@ -81,6 +81,8 @@ export interface HighDividendItem {
   dividendCycle?: string;
 }
 
+export type AccountType = 'GENERAL' | 'ISA' | 'PENSION' | 'IRP' | 'OVERSEAS' | 'OTHER';
+
 export interface PortfolioItem {
   code: string;
   name?: string;
@@ -92,6 +94,8 @@ export interface PortfolioItem {
 export interface PortfolioGroup {
   id: string;
   name: string;
+  broker?: string;
+  accountType?: AccountType;
   market: MarketType;
   items: PortfolioItem[];
 }
@@ -181,11 +185,21 @@ export interface PortfolioOverviewResult {
   groups: {
     id: string;
     name: string;
+    broker?: string;
+    accountType?: AccountType;
     market: MarketType;
     currency: CurrencyType;
     itemCount: number;
     totalInvestmentOriginal: number;
     totalAnnualDividendOriginal: number;
+    totalInvestmentKrw: number;
+    totalAnnualDividendKrw: number;
+    portfolioYield: number;
+  }[];
+  brokerSummaries?: {
+    broker: string;
+    accountCount: number;
+    itemCount: number;
     totalInvestmentKrw: number;
     totalAnnualDividendKrw: number;
     portfolioYield: number;
@@ -249,6 +263,9 @@ export interface CalendarEventItem {
   eventType: 'PAY' | 'RECORD';
   code: string;
   name: string;
+  broker?: string;
+  accountName?: string;
+  accountType?: AccountType;
   market: MarketType;
   currency: CurrencyType;
   quantity: number;

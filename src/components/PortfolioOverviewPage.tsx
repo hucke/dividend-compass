@@ -48,6 +48,7 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
   const [data, setData] = useState<PortfolioOverviewResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [selectedYear, setSelectedYear] = useState<string>('');
+  const [includedGroupIds, setIncludedGroupIds] = useState<string[] | null>(null);
 
   const fetchOverview = async () => {
     setLoading(true);
@@ -55,6 +56,14 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
       const res = await fetch(`/api/portfolio/overview?afterTax=${afterTax}`);
       const json = await res.json();
       setData(json);
+      if (json.groups) {
+        const allIds: string[] = json.groups.map((g: any) => g.id);
+        setIncludedGroupIds((prev) => {
+          if (prev === null) return allIds;
+          const validPrev = prev.filter((id) => allIds.includes(id));
+          return validPrev;
+        });
+      }
       if (json.availableYears && json.availableYears.length > 0) {
         setSelectedYear((prev) => {
           if (prev && json.availableYears.includes(prev)) return prev;
@@ -92,11 +101,38 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
       : 0;
   const usInvRatio = 100 - krInvRatio;
 
-  const chartData =
+  const activeGroupIdSet = new Set(
+    includedGroupIds !== null ? includedGroupIds : data.groups.map((g) => g.id)
+  );
+
+  const rawChartData =
     data.yearlyMonthlyDividends && selectedYear && data.yearlyMonthlyDividends[selectedYear]
       ? data.yearlyMonthlyDividends[selectedYear]
       : [];
+
+  const chartData = rawChartData.map((row) => {
+    let filteredSum = 0;
+    for (const g of data.groups) {
+      if (activeGroupIdSet.has(g.id)) {
+        filteredSum += Number(row[g.id]) || 0;
+      }
+    }
+    return {
+      ...row,
+      dividend: filteredSum
+    };
+  });
+
   const selectedYearTotal = chartData.reduce((acc, cur) => acc + (cur.dividend || 0), 0);
+
+  const handleToggleCalendarGroup = (groupId: string) => {
+    setIncludedGroupIds((prev) => {
+      const base = prev !== null ? prev : data.groups.map((g) => g.id);
+      return base.includes(groupId)
+        ? base.filter((id) => id !== groupId)
+        : [...base, groupId];
+    });
+  };
 
   return (
     <div className="space-y-6">
@@ -393,22 +429,75 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
           </span>
         </div>
 
-        {/* 그룹별 색상 범례 */}
-        <div className="flex flex-wrap items-center gap-3 mb-4 text-xs font-medium bg-slate-50 p-3 rounded-xl border border-slate-100">
-          <span className="text-slate-400 text-[11px]">포트폴리오 그룹:</span>
-          {data.groups.map((g, idx) => (
-            <div key={g.id} className="flex items-center gap-1.5">
-              <span
-                className="w-3 h-3 rounded-sm shadow-sm"
-                style={{ backgroundColor: GROUP_COLORS[idx % GROUP_COLORS.length] }}
-              ></span>
-              <span className="text-slate-700 font-semibold">
-                {g.market === 'US' ? '🇺🇸' : '🇰🇷'}{' '}
-                {normalizeBrokerName(g.broker) !== '미지정' ? `${g.broker} · ` : ''}
-                {g.name}
-              </span>
+        {/* 통합 월별 배당 캘린더 포함 계좌 선택 바 */}
+        <div className="mb-4 bg-slate-50 p-3.5 rounded-xl border border-slate-100 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-slate-600 text-xs font-semibold">
+              캘린더 포함 계좌 선택 ({activeGroupIdSet.size} / {data.groups.length}개)
+            </span>
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold">
+              <button
+                type="button"
+                onClick={() => setIncludedGroupIds(data.groups.map((g) => g.id))}
+                className="px-2 py-1 rounded-md bg-white border border-slate-200 text-slate-600 hover:text-indigo-700 hover:border-indigo-300 transition-colors"
+              >
+                전체 선택
+              </button>
+              <button
+                type="button"
+                onClick={() => setIncludedGroupIds([])}
+                className="px-2 py-1 rounded-md bg-white border border-slate-200 text-slate-600 hover:text-slate-900 transition-colors"
+              >
+                전체 해제
+              </button>
             </div>
-          ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs font-medium">
+            {data.groups.map((g, idx) => {
+              const isChecked = activeGroupIdSet.has(g.id);
+              const color = GROUP_COLORS[idx % GROUP_COLORS.length];
+              return (
+                <button
+                  key={g.id}
+                  type="button"
+                  onClick={() => handleToggleCalendarGroup(g.id)}
+                  className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border transition-all ${
+                    isChecked
+                      ? 'bg-white border-indigo-300 text-slate-800 shadow-xs'
+                      : 'bg-slate-100/80 border-slate-200 text-slate-400 opacity-70 hover:opacity-100'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={isChecked}
+                    readOnly
+                    className="w-3.5 h-3.5 rounded border-slate-300 text-indigo-600 pointer-events-none"
+                  />
+                  <span
+                    className="w-2.5 h-2.5 rounded-sm shrink-0"
+                    style={{ backgroundColor: isChecked ? color : '#cbd5e1' }}
+                  ></span>
+                  <span className="font-semibold">
+                    {g.market === 'US' ? '🇺🇸' : '🇰🇷'}{' '}
+                    {normalizeBrokerName(g.broker) !== '미지정' ? `${g.broker} · ` : ''}
+                    {g.name}
+                  </span>
+                  {g.accountType && (
+                    <span
+                      className={`text-[10px] px-1.5 py-0.2 rounded border ${
+                        isChecked
+                          ? getAccountTypeBadgeClass(g.accountType)
+                          : 'bg-slate-100 text-slate-400 border-slate-200'
+                      }`}
+                    >
+                      {getAccountTypeLabel(g.accountType)}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <div className="h-72 w-full">
@@ -467,6 +556,7 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
                 }}
               />
               {data.groups.map((g, idx) => {
+                if (!activeGroupIdSet.has(g.id)) return null;
                 const displayName =
                   normalizeBrokerName(g.broker) !== '미지정' ? `${g.broker} · ${g.name}` : g.name;
                 return (

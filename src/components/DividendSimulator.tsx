@@ -60,6 +60,50 @@ const STOCK_COLORS = [
   '#84cc16', // lime-500
 ];
 
+interface QuantityInputProps {
+  value: number;
+  onCommit: (nextQty: number) => void;
+}
+
+const QuantityInput: React.FC<QuantityInputProps> = ({ value, onCommit }) => {
+  const [draft, setDraft] = useState<string>(String(value));
+
+  useEffect(() => {
+    setDraft(String(value));
+  }, [value]);
+
+  const commit = () => {
+    const parsed = parseInt(draft.trim(), 10);
+    const nextQty = Number.isNaN(parsed) || parsed < 0 ? 0 : parsed;
+    setDraft(String(nextQty));
+    if (nextQty !== value) {
+      onCommit(nextQty);
+    }
+  };
+
+  return (
+    <input
+      type="number"
+      min="0"
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commit();
+          e.currentTarget.blur();
+        } else if (e.key === 'Escape') {
+          setDraft(String(value));
+          e.currentTarget.blur();
+        }
+      }}
+      onBlur={commit}
+      title="수량 입력 후 Enter를 누르면 반영됩니다"
+      className="w-20 px-2 py-1 text-right text-xs border border-slate-300 rounded font-semibold focus:outline-none focus:ring-1 focus:ring-emerald-500"
+    />
+  );
+};
+
 interface DividendSimulatorProps {
   onSelectStock: (code: string) => void;
   afterTax: boolean;
@@ -387,7 +431,7 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
     }
     const newItems = [
       ...items,
-      { code: stock.code, name: stock.name, quantity: 10, includedInCalendar: true }
+      { code: stock.code, name: stock.name, quantity: 0, includedInCalendar: true }
     ];
     updateActiveGroupItems(newItems);
     setSearchQuery('');
@@ -1067,14 +1111,9 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                         </div>
                       </td>
                       <td className="px-4 py-4 text-right whitespace-nowrap">
-                        <input
-                          type="number"
-                          min="1"
+                        <QuantityInput
                           value={stock.quantity}
-                          onChange={(e) =>
-                            handleUpdateQuantity(stock.code, parseInt(e.target.value, 10) || 1)
-                          }
-                          className="w-16 px-2 py-1 text-right text-xs border border-slate-300 rounded font-semibold focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                          onCommit={(nextQty) => handleUpdateQuantity(stock.code, nextQty)}
                         />
                         <span className="ml-1 text-xs text-slate-500">주</span>
                       </td>

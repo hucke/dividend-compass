@@ -150,7 +150,8 @@ async function simulateItems(items, market = 'KR', afterTax = false) {
   const stockDataList = [];
 
   for (const item of items) {
-    if (!item.code || !item.quantity) continue;
+    const qty = Number(item.quantity);
+    if (!item.code || item.quantity == null || Number.isNaN(qty) || qty < 0) continue;
     const data = await getStockDividend(item.code);
     const stockName = data.name || item.code;
     const stockMarket = data.region === 'US' ? 'US' : market;
@@ -161,8 +162,8 @@ async function simulateItems(items, market = 'KR', afterTax = false) {
     const dps = rawDps * itemTaxMult;
     const yld = (data.latest?.yield || 0) * itemTaxMult;
 
-    const itemInv = price * item.quantity;
-    const itemDiv = dps * item.quantity;
+    const itemInv = price * qty;
+    const itemDiv = dps * qty;
     totalInvestment += itemInv;
     totalAnnualDividend += itemDiv;
 

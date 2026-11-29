@@ -281,6 +281,7 @@ async function simulateItems(items, market = 'KR', afterTax = false) {
 
       // 3) 국내 주식/ETF 분배 주기 적용
       const isMonthly = data.dividendCycle && data.dividendCycle.includes('월배당');
+      const isAnnualEtf = data.isEtf && data.dividendCycle && data.dividendCycle.includes('연배당');
       const isQuarterly = data.dividendCycle && data.dividendCycle.includes('분기');
       const isSemiAnnual = data.dividendCycle && data.dividendCycle.includes('반기');
 
@@ -291,6 +292,9 @@ async function simulateItems(items, market = 'KR', afterTax = false) {
             monthlyDividends[m] += mDiv;
             monthlyStockMap[m][stockName] = (monthlyStockMap[m][stockName] || 0) + mDiv;
           }
+        } else if (isAnnualEtf) {
+          monthlyDividends[11] += yearStockDiv;
+          monthlyStockMap[11][stockName] = (monthlyStockMap[11][stockName] || 0) + yearStockDiv;
         } else if (isQuarterly) {
           const qDiv = yearStockDiv / 4;
           [3, 4, 7, 10].forEach(m => {
@@ -307,8 +311,10 @@ async function simulateItems(items, market = 'KR', afterTax = false) {
           monthlyDividends[3] += yearStockDiv;
           monthlyStockMap[3][stockName] = (monthlyStockMap[3][stockName] || 0) + yearStockDiv;
         }
-        monthlyDividends[11] = 0;
-        monthlyStockMap[11] = {};
+        if (!isAnnualEtf) {
+          monthlyDividends[11] = 0;
+          monthlyStockMap[11] = {};
+        }
       } else {
         if (isMonthly) {
           const mDiv = yearStockDiv / 12;
@@ -316,6 +322,9 @@ async function simulateItems(items, market = 'KR', afterTax = false) {
             monthlyDividends[m] += mDiv;
             monthlyStockMap[m][stockName] = (monthlyStockMap[m][stockName] || 0) + mDiv;
           }
+        } else if (isAnnualEtf) {
+          monthlyDividends[11] += yearStockDiv;
+          monthlyStockMap[11][stockName] = (monthlyStockMap[11][stockName] || 0) + yearStockDiv;
         } else if (isQuarterly) {
           const qDiv = yearStockDiv / 4;
           [3, 4, 7, 10].forEach(m => {
@@ -1056,10 +1065,11 @@ app.get('/api/portfolio/calendar', async (req, res) => {
           return;
         }
 
-        // 국내 ETF: 월별 분배금 또는 분기 분배금 일정 생성
+        // 국내 ETF: 월별 분배금, 연배당(연 1회), 또는 분기 분배금 일정 생성
         if (stockData.isEtf) {
           const real2026 = REAL_MONTHLY_DISTRIBUTIONS[h.code]?.['2026년'];
           const isMonthly = stockData.dividendCycle?.includes('월배당');
+          const isAnnual = stockData.dividendCycle?.includes('연배당');
           if (real2026) {
             for (let m = 1; m <= 11; m++) {
               const rawDps = real2026[m] || 0;
@@ -1101,6 +1111,38 @@ app.get('/api/portfolio/calendar', async (req, res) => {
                 dartUrl: null
               });
             }
+          } else if (isAnnual && stockData.latest?.dps) {
+            const dps = Math.round(stockData.latest.dps * taxMult);
+            events.push({
+              id: `etf-${h.code}-2026-annual-record`,
+              date: '2026-11-30',
+              eventType: 'RECORD',
+              code: h.code,
+              name: stockName,
+              market: 'KR',
+              currency: 'KRW',
+              quantity: h.quantity,
+              dps,
+              totalAmount: Math.round(dps * h.quantity),
+              divType: '연배당 (ETF)',
+              source: '예상 기준일',
+              dartUrl: null
+            });
+            events.push({
+              id: `etf-${h.code}-2026-annual-pay`,
+              date: '2026-12-08',
+              eventType: 'PAY',
+              code: h.code,
+              name: stockName,
+              market: 'KR',
+              currency: 'KRW',
+              quantity: h.quantity,
+              dps,
+              totalAmount: Math.round(dps * h.quantity),
+              divType: '연배당 (ETF)',
+              source: '예상 분배금',
+              dartUrl: null
+            });
           }
           return;
         }

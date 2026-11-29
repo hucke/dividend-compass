@@ -35,6 +35,19 @@ function parseNum(str) {
   return isNaN(num) ? null : num;
 }
 
+// 주요 대표 연배당 (연 1회 분배) ETF 코드 목록
+const ANNUAL_ETF_CODES = new Set([
+  '272580', // TIGER 단기채권액티브
+  '153130', // KODEX 단기채권
+  '214980', // KODEX 단기채권PLUS
+  '196230', // RISE 단기통안채
+  '273130', // KODEX 종합채권(AA-이상)액티브
+  '459580', // KODEX CD금리액티브(합성)
+  '423160', // KODEX KOFR금리액티브(합성)
+  '449170', // TIGER KOFR금리액티브(합성)
+  '357870'  // TIGER CD금리투자KIS(합성)
+]);
+
 // 주요 대표 월배당 ETF 코드 목록
 const MONTHLY_DIVIDEND_CODES = new Set([
   '329200', // TIGER 리츠부동산인프라
@@ -712,7 +725,20 @@ export async function getStockDividend(code) {
         name.includes('프리미엄다우존스') ||
         (isEtf && (name.includes('고배당') || name.includes('배당주') || name.includes('배당성장')));
 
-      dividendCycle = isMonthlyEtf ? '월배당 (연 12회 분배)' : '분기/연간 분배 (ETF)';
+      const isAnnualEtf =
+        !isMonthlyEtf &&
+        (ANNUAL_ETF_CODES.has(code) ||
+          name.includes('단기채권') ||
+          name.includes('단기통안채') ||
+          name.includes('머니마켓') ||
+          name.includes('KOFR') ||
+          name.includes('CD금리'));
+
+      dividendCycle = isMonthlyEtf
+        ? '월배당 (연 12회 분배)'
+        : isAnnualEtf
+        ? '연배당 (연 1회 분배)'
+        : '분기/연간 분배 (ETF)';
 
       // ETF의 경우 연간 분배율 기본 추정치
       if (!latestYield || latestYield === 0) {
@@ -819,6 +845,14 @@ export async function getStockDividend(code) {
             status: m === 12 ? '미도래' : '지급완료'
           });
         }
+      } else if (dividendCycle.includes('연배당')) {
+        detailedHistory.push({
+          baseDate: '2026.11.',
+          paymentMonth: '2026.12. (예정)',
+          type: '연배당 (분배금)',
+          dps: latestDps || 0,
+          status: '예정'
+        });
       } else {
         const qEst = latestDps ? Math.round(latestDps / 4) : 0;
         [10, 7, 4, 1].forEach((m) => {

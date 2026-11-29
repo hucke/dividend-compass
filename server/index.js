@@ -581,6 +581,207 @@ app.get('/api/portfolio/overview', async (req, res) => {
   }
 });
 
+// 종합 투자 현황 API (종목별 통합 보유 수량, 비중, 증권사/계좌별/시장별 비중)
+app.get('/api/portfolio/investment-overview', async (req, res) => {
+  try {
+    const fxInfo = await getUsdKrwRate();
+    const exchangeRate = fxInfo.rate || 1350;
+    const { groups } = loadPortfolioGroups();
+
+    // 1) 고유 종목 코드 수집 후 병렬 조회
+    const uniqueCodeSet = new Set();
+    for (const g of groups) {
+      for (const item of g.items || []) {
+        if (item.code) uniqueCodeSet.add(item.code);
+      }
+    }
+
+    const stockDataMap = new Map();
+    await Promise.allSettled(
+      Array.from(uniqueCodeSet).map(async (code) => {
+        const data = await getStockDividend(code);
+        stockDataMap.set(code, data);
+      })
+    );
+
+    // 2) 종목별 / 증권사별 / 계좌유형별 / 시장별 합산
+    const holdingsMap = new Map();
+    const brokerMap = new Map();
+    const accountTypeMap = new Map();
+    let totalInvestmentKrw = 0;
+    let krInvestmentKrw = 0;
+    let usInvestmentKrw = 0;
+    let totalHoldingRows = 0;
+
+    for (const g of groups) {
+      const groupBroker = g.broker || '미지정';
+      const groupAccountType = g.accountType || 'GENERAL';
+      const groupMarket = g.market || 'KR';
+
+      if (!brokerMap.has(groupBroker)) {
+        brokerMap.set(groupBroker, {
+          broker: groupBroker,
+          accountCount: 0,
+          itemCount: 0,
+          totalInvestmentKrw: 0
+        });
+      }
+      const bEntry = brokerMap.get(groupBroker);
+      bEntry.accountCount += 1;
+
+      if (!accountTypeMap.has(groupAccountType)) {
+        accountTypeMap.set(groupAccountType, {
+          accountType: groupAccountType,
+          accountCount: 0,
+          totalInvestmentKrw: 0
+        });
+      }
+      const atEntry = accountTypeMap.get(groupAccountType);
+      atEntry.accountCount += 1;
+
+      for (const item of g.items || []) {
+        if (!item.code) continue;
+        const qty = Number(item.quantity) || 0;
+        if (qty < 0) continue;
+
+        totalHoldingRows += 1;
+        bEntry.itemCount += 1;
+
+        const data = stockDataMap.get(item.code) || {};
+        const stockMarket = data.region === 'US' ? 'US' : groupMarket;
+        const currency = stockMarket === 'US' ? 'USD' : 'KRW';
+        const price = Number(data.currentPrice) || 0;
+        const rawDps = Number(data.latest?.dps) || 0;
+        const mult = stockMarket === 'US' ? exchangeRate : 1;
+
+        const valOriginal = price * qty;
+        const valKrw = Math.round(valOriginal * mult);
+        const divKrw = Math.round(rawDps * qty * mult);
+
+        totalInvestmentKrw += valKrw;
+        bEntry.totalInvestmentKrw += valKrw;
+        atEntry.totalInvestmentKrw += valKrw;
+        if (stockMarket === 'US') {
+          usInvestmentKrw += valKrw;
+        } else {
+          krInvestmentKrw += valKrw;
+        }
+
+        const key = `${stockMarket}:${item.code}`;
+        if (!holdingsMap.has(key)) {
+          holdingsMap.set(key, {
+            code: item.code,
+            name: data.name || item.name || item.code,
+            market: stockMarket,
+            currency,
+            isEtf: Boolean(data.isEtf),
+            currentPrice: price,
+            dps: rawDps,
+            dividendYield: Number((data.latest?.yield || 0).toFixed(2)),
+            totalQuantity: 0,
+            totalValueOriginal: 0,
+            totalValueKrw: 0,
+            annualDividendKrw: 0,
+            weight: 0,
+            accounts: []
+          });
+        }
+
+        const h = holdingsMap.get(key);
+        h.totalQuantity += qty;
+        h.totalValueOriginal = roundCurrency(h.totalValueOriginal + valOriginal, stockMarket);
+        h.totalValueKrw += valKrw;
+        h.annualDividendKrw += divKrw;
+        h.accounts.push({
+          groupId: g.id,
+          broker: groupBroker,
+          accountName: g.name,
+          accountType: groupAccountType,
+          quantity: qty,
+          valueKrw: valKrw
+        });
+      }
+    }
+
+    const holdings = Array.from(holdingsMap.values())
+      .map((h) => ({
+        ...h,
+        weight:
+          totalInvestmentKrw > 0
+            ? Number(((h.totalValueKrw / totalInvestmentKrw) * 100).toFixed(2))
+            : 0
+      }))
+      .sort((a, b) => b.totalValueKrw - a.totalValueKrw);
+
+    const krStockCount = holdings.filter((h) => h.market === 'KR').length;
+    const usStockCount = holdings.filter((h) => h.market === 'US').length;
+    const etfCount = holdings.filter((h) => h.isEtf).length;
+    const stockCount = holdings.length - etfCount;
+
+    const sumTop = (n) =>
+      Number(
+        holdings
+          .slice(0, n)
+          .reduce((acc, h) => acc + h.weight, 0)
+          .toFixed(2)
+      );
+
+    const brokerWeights = Array.from(brokerMap.values())
+      .map((b) => ({
+        ...b,
+        weight:
+          totalInvestmentKrw > 0
+            ? Number(((b.totalInvestmentKrw / totalInvestmentKrw) * 100).toFixed(2))
+            : 0
+      }))
+      .sort((a, b) => b.totalInvestmentKrw - a.totalInvestmentKrw);
+
+    const accountTypeWeights = Array.from(accountTypeMap.values())
+      .map((at) => ({
+        ...at,
+        weight:
+          totalInvestmentKrw > 0
+            ? Number(((at.totalInvestmentKrw / totalInvestmentKrw) * 100).toFixed(2))
+            : 0
+      }))
+      .sort((a, b) => b.totalInvestmentKrw - a.totalInvestmentKrw);
+
+    res.json({
+      exchangeRate,
+      exchangeUpdatedAt: fxInfo.updatedAt,
+      summary: {
+        totalInvestmentKrw,
+        krInvestmentKrw,
+        usInvestmentKrw,
+        krWeight:
+          totalInvestmentKrw > 0
+            ? Number(((krInvestmentKrw / totalInvestmentKrw) * 100).toFixed(1))
+            : 0,
+        usWeight:
+          totalInvestmentKrw > 0
+            ? Number(((usInvestmentKrw / totalInvestmentKrw) * 100).toFixed(1))
+            : 0,
+        totalAccountCount: groups.length,
+        uniqueStockCount: holdings.length,
+        totalHoldingRows,
+        krStockCount,
+        usStockCount,
+        etfCount,
+        stockCount,
+        top1Weight: sumTop(1),
+        top3Weight: sumTop(3),
+        top5Weight: sumTop(5)
+      },
+      brokerWeights,
+      accountTypeWeights,
+      holdings
+    });
+  } catch (err) {
+    console.error('Investment overview error:', err);
+    res.status(500).json({ error: '종합 투자 현황 계산 중 오류가 발생했습니다.' });
+  }
+});
+
 // 보유 종목 과거 연도별 배당 이력 통합 조회 API
 app.post('/api/portfolio/history', async (req, res) => {
   const { items, market = 'KR', afterTax = false } = req.body;

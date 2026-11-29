@@ -269,8 +269,20 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-slate-700">
-              {data.groups.map((g, idx) => {
-                const color = GROUP_COLORS[idx % GROUP_COLORS.length];
+              {[...data.groups]
+                .map((g, origIdx) => ({ ...g, origIdx }))
+                .sort((a, b) => {
+                  const brokerA = normalizeBrokerName(a.broker);
+                  const brokerB = normalizeBrokerName(b.broker);
+                  if (brokerA !== brokerB) {
+                    if (brokerA === '미지정') return 1;
+                    if (brokerB === '미지정') return -1;
+                    return brokerA.localeCompare(brokerB, 'ko');
+                  }
+                  return a.name.localeCompare(b.name, 'ko');
+                })
+                .map((g) => {
+                const color = GROUP_COLORS[g.origIdx % GROUP_COLORS.length];
                 return (
                   <tr
                     key={g.id}

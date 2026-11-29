@@ -1,7 +1,7 @@
 import React from 'react';
-import { TrendingUp, BarChart3, Calculator, Globe, CalendarDays } from 'lucide-react';
+import { TrendingUp, BarChart3, Calculator, Globe, CalendarDays, PieChart } from 'lucide-react';
 
-export type AppTab = 'simulator' | 'overview' | 'calendar' | 'detail' | 'ranking';
+export type AppTab = 'simulator' | 'overview' | 'investment' | 'calendar' | 'detail' | 'ranking';
 
 interface HeaderProps {
   activeTab: AppTab;
@@ -51,6 +51,17 @@ export const Header: React.FC<HeaderProps> = ({ activeTab, setActiveTab }) => {
             >
               <Globe className="w-4 h-4" />
               <span className="hidden sm:inline">종합 배당 현황</span>
+            </button>
+            <button
+              onClick={() => setActiveTab('investment')}
+              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-medium transition-colors ${
+                activeTab === 'investment'
+                  ? 'bg-emerald-50 text-emerald-700 font-semibold'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <PieChart className="w-4 h-4" />
+              <span className="hidden sm:inline">종합 투자 현황</span>
             </button>
             <button
               onClick={() => setActiveTab('calendar')}

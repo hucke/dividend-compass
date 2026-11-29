@@ -282,3 +282,65 @@ export interface PortfolioCalendarResponse {
   exchangeRate: number;
   events: CalendarEventItem[];
 }
+
+export interface InvestmentHoldingAccount {
+  groupId: string;
+  broker: string;
+  accountName: string;
+  accountType: AccountType;
+  quantity: number;
+  valueKrw: number;
+}
+
+export interface InvestmentOverviewHolding {
+  code: string;
+  name: string;
+  market: MarketType;
+  currency: CurrencyType;
+  isEtf: boolean;
+  currentPrice: number;
+  dps: number;
+  dividendYield: number;
+  totalQuantity: number;
+  totalValueOriginal: number;
+  totalValueKrw: number;
+  annualDividendKrw: number;
+  weight: number;
+  accounts: InvestmentHoldingAccount[];
+}
+
+export interface InvestmentOverviewResult {
+  exchangeRate: number;
+  exchangeUpdatedAt: string;
+  summary: {
+    totalInvestmentKrw: number;
+    krInvestmentKrw: number;
+    usInvestmentKrw: number;
+    krWeight: number;
+    usWeight: number;
+    totalAccountCount: number;
+    uniqueStockCount: number;
+    totalHoldingRows: number;
+    krStockCount: number;
+    usStockCount: number;
+    etfCount: number;
+    stockCount: number;
+    top1Weight: number;
+    top3Weight: number;
+    top5Weight: number;
+  };
+  brokerWeights: {
+    broker: string;
+    accountCount: number;
+    itemCount: number;
+    totalInvestmentKrw: number;
+    weight: number;
+  }[];
+  accountTypeWeights: {
+    accountType: AccountType;
+    accountCount: number;
+    totalInvestmentKrw: number;
+    weight: number;
+  }[];
+  holdings: InvestmentOverviewHolding[];
+}

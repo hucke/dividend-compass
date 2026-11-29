@@ -1,0 +1,646 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  PieChart as PieChartIcon,
+  Layers,
+  Wallet,
+  Building2,
+  RefreshCw,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
+  Search,
+  BarChart3,
+} from 'lucide-react';
+import { InvestmentOverviewResult, MarketType } from '../types';
+import { formatMoney } from '../utils/format';
+import { getAccountTypeLabel, getAccountTypeBadgeClass } from '../utils/accounts';
+
+interface InvestmentOverviewPageProps {
+  onSelectStock: (code: string) => void;
+}
+
+type MarketFilter = 'ALL' | MarketType;
+type SortKey =
+  | 'name'
+  | 'totalQuantity'
+  | 'currentPrice'
+  | 'totalValueKrw'
+  | 'weight'
+  | 'accountCount'
+  | 'dividendYield';
+
+const TOP_COLORS = [
+  '#10b981',
+  '#3b82f6',
+  '#6366f1',
+  '#f59e0b',
+  '#ec4899',
+  '#06b6d4',
+  '#8b5cf6',
+  '#14b8a6',
+  '#f97316',
+  '#64748b',
+];
+
+export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
+  onSelectStock,
+}) => {
+  const [data, setData] = useState<InvestmentOverviewResult | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [marketFilter, setMarketFilter] = useState<MarketFilter>('ALL');
+  const [brokerFilter, setBrokerFilter] = useState<string>('ALL');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [sortConfig, setSortConfig] = useState<{
+    key: SortKey;
+    direction: 'asc' | 'desc';
+  }>({ key: 'weight', direction: 'desc' });
+
+  const fetchInvestmentOverview = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/portfolio/investment-overview');
+      if (!res.ok) {
+        throw new Error('종합 투자 현황을 불러오지 못했습니다.');
+      }
+      const json: InvestmentOverviewResult = await res.json();
+      setData(json);
+    } catch (err: any) {
+      setError(err.message || '데이터 로딩 오류');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchInvestmentOverview();
+  }, []);
+
+  const handleSort = (key: SortKey) => {
+    setSortConfig((prev) => {
+      if (prev.key !== key) {
+        return { key, direction: key === 'name' ? 'asc' : 'desc' };
+      }
+      return {
+        key,
+        direction: prev.direction === 'asc' ? 'desc' : 'asc',
+      };
+    });
+  };
+
+  const renderSortIcon = (key: SortKey) => {
+    if (sortConfig.key !== key) {
+      return <ArrowUpDown className="w-3 h-3 text-slate-300 group-hover:text-slate-500" />;
+    }
+    return sortConfig.direction === 'asc' ? (
+      <ArrowUp className="w-3 h-3 text-emerald-600" />
+    ) : (
+      <ArrowDown className="w-3 h-3 text-emerald-600" />
+    );
+  };
+
+  const filteredAndSortedHoldings = useMemo(() => {
+    if (!data?.holdings) return [];
+    const q = searchQuery.trim().toLowerCase();
+
+    const filtered = data.holdings.filter((h) => {
+      if (marketFilter !== 'ALL' && h.market !== marketFilter) return false;
+      if (
+        brokerFilter !== 'ALL' &&
+        !h.accounts.some((acc) => acc.broker === brokerFilter)
+      ) {
+        return false;
+      }
+      if (q) {
+        const matchName = h.name.toLowerCase().includes(q);
+        const matchCode = h.code.toLowerCase().includes(q);
+        if (!matchName && !matchCode) return false;
+      }
+      return true;
+    });
+
+    const dir = sortConfig.direction === 'asc' ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      if (sortConfig.key === 'name') {
+        if (a.market === 'US' && b.market === 'US') {
+          const tA = a.code.split('.')[0].toUpperCase();
+          const tB = b.code.split('.')[0].toUpperCase();
+          return tA.localeCompare(tB, 'en') * dir;
+        }
+        return a.name.localeCompare(b.name, 'ko') * dir;
+      }
+      if (sortConfig.key === 'accountCount') {
+        return (a.accounts.length - b.accounts.length) * dir;
+      }
+      return ((a[sortConfig.key] as number) - (b[sortConfig.key] as number)) * dir;
+    });
+  }, [data, marketFilter, brokerFilter, searchQuery, sortConfig]);
+
+  if (loading && !data) {
+    return (
+      <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center shadow-sm">
+        <div className="inline-block w-8 h-8 border-4 border-emerald-600 border-t-transparent rounded-full animate-spin mb-3"></div>
+        <div className="text-slate-600 font-medium text-sm">
+          전 계좌 보유 종목과 투자 비중을 집계하는 중입니다...
+        </div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="bg-red-50 border border-red-200 rounded-2xl p-6 text-center text-red-700">
+        <p className="font-semibold text-sm">{error}</p>
+        <button
+          onClick={fetchInvestmentOverview}
+          className="mt-3 px-4 py-2 bg-red-600 text-white text-xs font-semibold rounded-lg"
+        >
+          다시 시도
+        </button>
+      </div>
+    );
+  }
+
+  if (!data) return null;
+
+  const { summary } = data;
+  const top10 = data.holdings.slice(0, 10);
+  const othersWeight = Math.max(
+    0,
+    Number((100 - top10.reduce((acc, h) => acc + h.weight, 0)).toFixed(2))
+  );
+
+  return (
+    <div className="space-y-6">
+      {/* 1. 상단 헤더 & 핵심 지표 카드 */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
+          <div>
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <PieChartIcon className="w-6 h-6 text-emerald-600" />
+              <h1 className="text-xl font-bold text-slate-900">종합 투자 현황</h1>
+              <span className="text-xs px-2.5 py-0.5 bg-slate-100 text-slate-700 font-bold rounded-full border border-slate-200">
+                실시간 환율 1 USD = {data.exchangeRate.toLocaleString()}원
+              </span>
+            </div>
+            <p className="text-xs text-slate-400 mt-1">
+              모든 증권사 계좌의 보유 종목을 통합하여 종목 개수, 투자 비중, 집중도 및 자산 구성을 확인합니다.
+            </p>
+          </div>
+
+          <button
+            onClick={fetchInvestmentOverview}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            새로고침
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {/* 총 평가금액 */}
+          <div className="bg-slate-50 rounded-xl p-4 border border-slate-200/80">
+            <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-1">
+              <span>총 투자 평가금</span>
+              <Wallet className="w-4 h-4 text-emerald-600" />
+            </div>
+            <div className="text-2xl font-extrabold text-slate-900">
+              {formatMoney(summary.totalInvestmentKrw, 'KRW')}
+            </div>
+            <div className="text-[11px] text-slate-500 mt-1">
+              {summary.totalAccountCount}개 계좌 통합 원화 환산
+            </div>
+          </div>
+
+          {/* 보유 종목 개수 */}
+          <div className="bg-emerald-50/60 rounded-xl p-4 border border-emerald-200">
+            <div className="flex items-center justify-between text-emerald-800 text-xs font-semibold mb-1">
+              <span>보유 종목 개수</span>
+              <Layers className="w-4 h-4 text-emerald-600" />
+            </div>
+            <div className="text-2xl font-extrabold text-emerald-700">
+              {summary.uniqueStockCount}종목
+            </div>
+            <div className="text-[11px] text-emerald-700 mt-1 font-medium">
+              🇰🇷 국내 {summary.krStockCount} · 🇺🇸 미국 {summary.usStockCount} (개별주{' '}
+              {summary.stockCount} / ETF {summary.etfCount})
+            </div>
+          </div>
+
+          {/* 국내 vs 미국 비중 */}
+          <div className="bg-slate-50 rounded-xl p-4 border border-slate-200/80">
+            <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-1">
+              <span>국내 · 미국 시장 비중</span>
+              <BarChart3 className="w-4 h-4 text-blue-600" />
+            </div>
+            <div className="flex items-baseline justify-between text-sm font-bold text-slate-900 mt-1">
+              <span className="text-emerald-700">🇰🇷 {summary.krWeight}%</span>
+              <span className="text-blue-700">🇺🇸 {summary.usWeight}%</span>
+            </div>
+            <div className="w-full h-2.5 bg-slate-200 rounded-full overflow-hidden flex mt-2">
+              <div
+                className="bg-emerald-500 h-full transition-all"
+                style={{ width: `${summary.krWeight}%` }}
+              />
+              <div
+                className="bg-blue-500 h-full transition-all"
+                style={{ width: `${summary.usWeight}%` }}
+              />
+            </div>
+            <div className="text-[11px] text-slate-400 mt-1.5 flex justify-between">
+              <span>{formatMoney(summary.krInvestmentKrw, 'KRW')}</span>
+              <span>{formatMoney(summary.usInvestmentKrw, 'KRW')}</span>
+            </div>
+          </div>
+
+          {/* 상위 종목 집중도 */}
+          <div className="bg-indigo-50/60 rounded-xl p-4 border border-indigo-200">
+            <div className="flex items-center justify-between text-indigo-800 text-xs font-semibold mb-1">
+              <span>상위 종목 집중도</span>
+              <PieChartIcon className="w-4 h-4 text-indigo-600" />
+            </div>
+            <div className="text-2xl font-extrabold text-indigo-700">
+              TOP 3: {summary.top3Weight}%
+            </div>
+            <div className="text-[11px] text-indigo-700 mt-1 font-medium">
+              1위 {summary.top1Weight}% · 상위 5종목 {summary.top5Weight}%
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 2. 비중 분석 (종목 TOP 10 vs 증권사/계좌유형 비중) */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* 종목별 투자 비중 TOP 10 */}
+        <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="text-base font-bold text-slate-900">보유 종목 비중 TOP 10</h2>
+            <span className="text-xs text-slate-400">전체 평가금 기준</span>
+          </div>
+
+          {top10.length === 0 ? (
+            <div className="py-10 text-center text-sm text-slate-400">
+              보유 중인 종목이 없습니다.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {top10.map((h, idx) => (
+                <div key={`${h.market}:${h.code}`} className="space-y-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <button
+                      type="button"
+                      onClick={() => onSelectStock(h.code)}
+                      className="flex items-center gap-2 font-semibold text-slate-800 hover:text-emerald-700 hover:underline truncate max-w-[60%]"
+                    >
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: TOP_COLORS[idx % TOP_COLORS.length] }}
+                      />
+                      <span>{h.market === 'US' ? '🇺🇸' : '🇰🇷'}</span>
+                      <span className="truncate">{h.name}</span>
+                      <span className="text-[11px] text-slate-400 font-mono">({h.code})</span>
+                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-slate-500">
+                        {formatMoney(h.totalValueKrw, 'KRW')}
+                      </span>
+                      <span className="font-bold text-slate-900 w-12 text-right">
+                        {h.weight.toFixed(1)}%
+                      </span>
+                    </div>
+                  </div>
+                  <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-all"
+                      style={{
+                        width: `${Math.min(100, h.weight)}%`,
+                        backgroundColor: TOP_COLORS[idx % TOP_COLORS.length],
+                      }}
+                    />
+                  </div>
+                </div>
+              ))}
+              {othersWeight > 0 && (
+                <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+                  <span>기타 {Math.max(0, data.holdings.length - 10)}개 종목 합계</span>
+                  <span className="font-semibold">{othersWeight.toFixed(1)}%</span>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* 증권사별 · 계좌 유형별 투자 비중 */}
+        <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-6">
+          <div>
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <Building2 className="w-4 h-4 text-slate-600" />
+                증권사별 투자 비중
+              </h2>
+              <span className="text-xs text-slate-400">{data.brokerWeights.length}개 증권사</span>
+            </div>
+            <div className="space-y-2.5">
+              {data.brokerWeights.map((b) => (
+                <div key={b.broker} className="space-y-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-800">
+                      {b.broker}{' '}
+                      <span className="text-[11px] font-normal text-slate-400">
+                        (계좌 {b.accountCount}개 · {b.itemCount}종목)
+                      </span>
+                    </span>
+                    <span className="font-bold text-slate-900">
+                      {formatMoney(b.totalInvestmentKrw, 'KRW')} ({b.weight.toFixed(1)}%)
+                    </span>
+                  </div>
+                  <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-indigo-500 rounded-full transition-all"
+                      style={{ width: `${Math.min(100, b.weight)}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="pt-4 border-t border-slate-100">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-sm font-bold text-slate-900">계좌 유형별 투자 비중</h3>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {data.accountTypeWeights.map((at) => (
+                <div
+                  key={at.accountType}
+                  className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-between"
+                >
+                  <div>
+                    <span
+                      className={`text-[11px] px-2 py-0.5 rounded border font-semibold ${getAccountTypeBadgeClass(
+                        at.accountType
+                      )}`}
+                    >
+                      {getAccountTypeLabel(at.accountType)}
+                    </span>
+                    <div className="text-[11px] text-slate-500 mt-1">
+                      계좌 {at.accountCount}개
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-sm font-bold text-slate-900">
+                      {at.weight.toFixed(1)}%
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {formatMoney(at.totalInvestmentKrw, 'KRW')}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 3. 통합 보유 종목 전체 테이블 */}
+      <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
+        <div className="px-6 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">
+              전체 보유 종목 통합 현황 ({filteredAndSortedHoldings.length}종목)
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              여러 계좌에 분산 보유한 동일 종목은 수량과 평가금이 합산되어 표시됩니다.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* 시장 필터 */}
+            <div className="inline-flex rounded-lg bg-slate-100 p-1 text-xs font-semibold">
+              {(
+                [
+                  { id: 'ALL', label: '전체' },
+                  { id: 'KR', label: '🇰🇷 국내' },
+                  { id: 'US', label: '🇺🇸 미국' },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  onClick={() => setMarketFilter(m.id)}
+                  className={`px-2.5 py-1 rounded-md transition-colors ${
+                    marketFilter === m.id
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
+            {/* 증권사 필터 */}
+            <select
+              value={brokerFilter}
+              onChange={(e) => setBrokerFilter(e.target.value)}
+              className="px-2.5 py-1.5 text-xs font-semibold border border-slate-200 rounded-lg bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            >
+              <option value="ALL">전체 증권사</option>
+              {data.brokerWeights.map((b) => (
+                <option key={b.broker} value={b.broker}>
+                  {b.broker}
+                </option>
+              ))}
+            </select>
+
+            {/* 검색 */}
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="종목명/티커 검색"
+                className="pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500 w-40"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm text-left">
+            <thead className="bg-slate-50 text-slate-500 font-medium text-xs border-b border-slate-100">
+              <tr>
+                <th className="px-6 py-3">
+                  <button
+                    type="button"
+                    onClick={() => handleSort('name')}
+                    className={`group inline-flex items-center gap-1 hover:text-slate-900 ${
+                      sortConfig.key === 'name' ? 'text-emerald-700 font-bold' : ''
+                    }`}
+                  >
+                    <span>종목명</span>
+                    {renderSortIcon('name')}
+                  </button>
+                </th>
+                <th className="px-4 py-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => handleSort('totalQuantity')}
+                    className={`group inline-flex items-center justify-end gap-1 hover:text-slate-900 ${
+                      sortConfig.key === 'totalQuantity' ? 'text-emerald-700 font-bold' : ''
+                    }`}
+                  >
+                    <span>총 보유 수량</span>
+                    {renderSortIcon('totalQuantity')}
+                  </button>
+                </th>
+                <th className="px-4 py-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => handleSort('currentPrice')}
+                    className={`group inline-flex items-center justify-end gap-1 hover:text-slate-900 ${
+                      sortConfig.key === 'currentPrice' ? 'text-emerald-700 font-bold' : ''
+                    }`}
+                  >
+                    <span>현재가</span>
+                    {renderSortIcon('currentPrice')}
+                  </button>
+                </th>
+                <th className="px-4 py-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => handleSort('totalValueKrw')}
+                    className={`group inline-flex items-center justify-end gap-1 hover:text-slate-900 ${
+                      sortConfig.key === 'totalValueKrw' ? 'text-emerald-700 font-bold' : ''
+                    }`}
+                  >
+                    <span>평가금 (원화)</span>
+                    {renderSortIcon('totalValueKrw')}
+                  </button>
+                </th>
+                <th className="px-4 py-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => handleSort('weight')}
+                    className={`group inline-flex items-center justify-end gap-1 hover:text-slate-900 ${
+                      sortConfig.key === 'weight' ? 'text-emerald-700 font-bold' : ''
+                    }`}
+                  >
+                    <span>투자 비중</span>
+                    {renderSortIcon('weight')}
+                  </button>
+                </th>
+                <th className="px-4 py-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => handleSort('dividendYield')}
+                    className={`group inline-flex items-center justify-end gap-1 hover:text-slate-900 ${
+                      sortConfig.key === 'dividendYield' ? 'text-emerald-700 font-bold' : ''
+                    }`}
+                  >
+                    <span>배당수익률</span>
+                    {renderSortIcon('dividendYield')}
+                  </button>
+                </th>
+                <th className="px-4 py-3">
+                  <button
+                    type="button"
+                    onClick={() => handleSort('accountCount')}
+                    className={`group inline-flex items-center gap-1 hover:text-slate-900 ${
+                      sortConfig.key === 'accountCount' ? 'text-emerald-700 font-bold' : ''
+                    }`}
+                  >
+                    <span>보유 계좌</span>
+                    {renderSortIcon('accountCount')}
+                  </button>
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 text-slate-700">
+              {filteredAndSortedHoldings.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-10 text-center text-slate-400">
+                    조건에 해당하는 보유 종목이 없습니다.
+                  </td>
+                </tr>
+              ) : (
+                filteredAndSortedHoldings.map((h) => (
+                  <tr key={`${h.market}:${h.code}`} className="hover:bg-slate-50/70">
+                    <td className="px-6 py-3.5">
+                      <button
+                        type="button"
+                        onClick={() => onSelectStock(h.code)}
+                        className="text-left group"
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span>{h.market === 'US' ? '🇺🇸' : '🇰🇷'}</span>
+                          <span className="font-bold text-slate-900 group-hover:text-emerald-700 group-hover:underline">
+                            {h.name}
+                          </span>
+                          {h.isEtf && (
+                            <span className="text-[10px] px-1.5 py-0.2 rounded bg-purple-50 text-purple-700 border border-purple-200 font-semibold">
+                              ETF
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs font-mono text-slate-400">{h.code}</div>
+                      </button>
+                    </td>
+                    <td className="px-4 py-3.5 text-right font-semibold whitespace-nowrap">
+                      {h.totalQuantity.toLocaleString()}주
+                    </td>
+                    <td className="px-4 py-3.5 text-right whitespace-nowrap text-slate-600">
+                      {formatMoney(h.currentPrice, h.currency, true)}
+                    </td>
+                    <td className="px-4 py-3.5 text-right whitespace-nowrap">
+                      <div className="font-bold text-slate-900">
+                        {formatMoney(h.totalValueKrw, 'KRW')}
+                      </div>
+                      {h.currency === 'USD' && (
+                        <div className="text-[11px] text-slate-400">
+                          ({formatMoney(h.totalValueOriginal, 'USD', true)})
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3.5 text-right whitespace-nowrap">
+                      <div className="flex flex-col items-end gap-1">
+                        <span className="text-xs font-bold text-emerald-700">
+                          {h.weight.toFixed(2)}%
+                        </span>
+                        <div className="w-16 h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-emerald-500 rounded-full"
+                            style={{ width: `${Math.min(100, h.weight)}%` }}
+                          />
+                        </div>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3.5 text-right font-semibold text-indigo-700 whitespace-nowrap">
+                      {h.dividendYield.toFixed(2)}%
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <div className="flex flex-wrap gap-1">
+                        {h.accounts.map((acc) => (
+                          <span
+                            key={acc.groupId}
+                            className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200"
+                          >
+                            {acc.broker !== '미지정' ? `${acc.broker} · ` : ''}
+                            {acc.accountName} ({acc.quantity.toLocaleString()}주)
+                          </span>
+                        ))}
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+};

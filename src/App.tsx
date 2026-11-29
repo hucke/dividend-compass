@@ -9,6 +9,7 @@ import { DartDisclosureCard } from './components/DartDisclosureCard';
 import { HighDividendRanking } from './components/HighDividendRanking';
 import { DividendSimulator } from './components/DividendSimulator';
 import { PortfolioOverviewPage } from './components/PortfolioOverviewPage';
+import { InvestmentOverviewPage } from './components/InvestmentOverviewPage';
 import { DividendCalendarView } from './components/DividendCalendarView';
 import { GeminiChatDrawer } from './components/GeminiChatDrawer';
 import { StockDividendData } from './types';
@@ -77,6 +78,11 @@ export const App: React.FC = () => {
             setAfterTax={setAfterTax}
             onSelectGroup={handleSelectGroupFromOverview}
           />
+        )}
+
+        {/* 탭 2-0: 종합 투자 현황 */}
+        {activeTab === 'investment' && (
+          <InvestmentOverviewPage onSelectStock={handleSelectStock} />
         )}
 
         {/* 탭 2-1: 배당 캘린더 */}

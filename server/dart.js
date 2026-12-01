@@ -144,6 +144,75 @@ function formatDotDate(str) {
 }
 
 // 3. 특정 종목의 DART 공식 배당 정보 및 최신 배당 결정 공시 조회
+// DART 현금·현물배당결정 공시 원문(document.xml) 파싱 헬퍼
+async function fetchDividendDecisionFromDocument(apiKey, rceptNo) {
+  try {
+    const res = await axios.get('https://opendart.fss.or.kr/api/document.xml', {
+      params: { crtfc_key: apiKey, rcept_no: rceptNo },
+      responseType: 'arraybuffer',
+      timeout: 8000
+    });
+    const zip = new AdmZip(Buffer.from(res.data));
+    const entries = zip.getEntries();
+    if (!entries || entries.length === 0) return null;
+
+    const rawXml = entries[0].getData().toString('utf-8');
+    const plain = rawXml
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const divTypeMatch = plain.match(/1\.\s*배당구분\s+([^\s\d]+(?:배당)?)/);
+    const divType = divTypeMatch ? divTypeMatch[1] : '현금배당';
+
+    const dpsSectionMatch = plain.match(/3\.\s*1주당\s*배당금[\s\S]*?(?=4\.\s*시가배당률|$)/);
+    const dpsSection = dpsSectionMatch ? dpsSectionMatch[0] : '';
+    const commonDpsMatch = dpsSection.match(/보통주식\s+([\d,]+)/);
+    const prefDpsMatch = dpsSection.match(/종류주식\s+([\d,]+)/);
+
+    const yieldSectionMatch = plain.match(/4\.\s*시가배당률[\s\S]*?(?=5\.\s*배당금총액|$)/);
+    const yieldSection = yieldSectionMatch ? yieldSectionMatch[0] : '';
+    const commonYieldMatch = yieldSection.match(/보통주식\s+([\d.,]+)/);
+
+    const recordMatch = plain.match(/6\.\s*배당기준일\s+(\d{4}[-.]\d{2}[-.]\d{2})/);
+    const payMatch = plain.match(/7\.\s*배당금지급\s*예정일자\s+(\d{4}[-.]\d{2}[-.]\d{2})/);
+    const boardMatch = plain.match(/10\.\s*이사회결의일(?:\(결정일\))?\s+(\d{4}[-.]\d{2}[-.]\d{2})/);
+
+    const toNum = (m) => {
+      if (!m) return null;
+      const n = Number(String(m[1]).replace(/,/g, ''));
+      return !isNaN(n) && n > 0 ? n : null;
+    };
+
+    const commonDps = toNum(commonDpsMatch);
+    const preferredDps = toNum(prefDpsMatch);
+    const commonYield = toNum(commonYieldMatch);
+    const recordDate = recordMatch ? formatDotDate(recordMatch[1]) : null;
+    const payDate = payMatch ? formatDotDate(payMatch[1]) : null;
+    const boardDate = boardMatch ? formatDotDate(boardMatch[1]) : null;
+
+    if (!recordDate && !payDate && !commonDps && !preferredDps) {
+      return null;
+    }
+
+    return {
+      rceptNo,
+      dartUrl: `https://dart.fss.or.kr/dsaf001/main.do?rcpNo=${rceptNo}`,
+      divType,
+      recordDate,
+      payDate,
+      boardDate,
+      commonDps,
+      preferredDps,
+      commonYield
+    };
+  } catch (err) {
+    console.warn(`DART document parse error (${rceptNo}):`, err.message);
+    return null;
+  }
+}
+
 export async function getDartStockDividendInfo(stockCode) {
   const apiKey = getDartApiKey();
   if (!apiKey) {
@@ -177,13 +246,13 @@ export async function getDartStockDividendInfo(stockCode) {
     const bgnDe = formatYyyymmdd(oneYearAgo);
     const endDe = formatYyyymmdd(now);
 
-    // 3-1) 현금·현물배당 결정 공시 (alotDecsn.json) + 공시 목록 (list.json) + 배당에 관한 사항 (alotMatter.json)
+    // 3-1) 거래소 공시(pblntf_ty=I) + 일반 공시 목록(list.json) + 배당에 관한 사항(alotMatter.json)
     const currentYear = now.getFullYear();
-    const targetYears = [currentYear - 1, currentYear - 2]; // 최근 확정 사업보고서 연도 (2025, 2024)
+    const targetYears = [currentYear - 1, currentYear - 2]; // 최근 확정 사업보고서 연도
 
-    const [decsnRes, listRes, matterRes] = await Promise.allSettled([
-      axios.get('https://opendart.fss.or.kr/api/alotDecsn.json', {
-        params: { crtfc_key: apiKey, corp_code: corpCode, bgn_de: bgnDe, end_de: endDe },
+    const [exchangeListRes, listRes, matterRes] = await Promise.allSettled([
+      axios.get('https://opendart.fss.or.kr/api/list.json', {
+        params: { crtfc_key: apiKey, corp_code: corpCode, bgn_de: bgnDe, end_de: endDe, pblntf_ty: 'I', page_count: 100 },
         timeout: 6000
       }),
       axios.get('https://opendart.fss.or.kr/api/list.json', {
@@ -196,60 +265,49 @@ export async function getDartStockDividendInfo(stockCode) {
       })
     ]);
 
-    // A) 현금·현물배당 결정 공시 파싱 (배당기준일, 배당금지급예정일, 보통주/우선주 1주당 배당금)
-    const decisions = [];
-    if (decsnRes.status === 'fulfilled' && decsnRes.value.data?.status === '000') {
-      const list = decsnRes.value.data.list || [];
-      // rcept_no 기준으로 그룹핑 (같은 공시에 보통주/우선주가 여러 행으로 올 수 있음)
-      const byRcept = {};
-      list.forEach(item => {
-        const rNo = item.rcept_no;
-        if (!byRcept[rNo]) {
-          byRcept[rNo] = {
-            rceptNo: rNo,
-            dartUrl: `https://dart.fss.or.kr/dsaf001/main.do?rcpNo=${rNo}`,
-            divType: item.se || '현금배당', // 예: 결산배당, 분기배당, 중간배당
-            recordDate: formatDotDate(item.dvdn_bas_dt), // 배당기준일
-            payDate: formatDotDate(item.pay_pln_dt || item.dvdn_pay_dt), // 배당금 지급예정일
-            boardDate: formatDotDate(item.bddd), // 이사회 결의일
-            commonDps: null,
-            preferredDps: null,
-            commonYield: null
-          };
-        }
-        // 1주당 배당금
-        const stockKind = item.stock_knd || '';
-        const dpsVal = Number(String(item.thstrm_dt || '').replace(/,/g, ''));
-        const yieldVal = Number(String(item.stlm_rate || '').replace(/,/g, ''));
+    const exchangeItems =
+      exchangeListRes.status === 'fulfilled' && exchangeListRes.value.data?.status === '000'
+        ? exchangeListRes.value.data.list || []
+        : [];
+    const generalItems =
+      listRes.status === 'fulfilled' && listRes.value.data?.status === '000'
+        ? listRes.value.data.list || []
+        : [];
 
-        if (stockKind.includes('우선')) {
-          if (!isNaN(dpsVal) && dpsVal > 0) byRcept[rNo].preferredDps = dpsVal;
-        } else {
-          if (!isNaN(dpsVal) && dpsVal > 0) byRcept[rNo].commonDps = dpsVal;
-          if (!isNaN(yieldVal) && yieldVal > 0) byRcept[rNo].commonYield = yieldVal;
-        }
-      });
+    // A) 현금·현물배당 결정 공시 원문 파싱 (배당기준일, 배당금지급예정일, 보통주/우선주 1주당 배당금)
+    const decisionRceptNos = [];
+    const seenDecisionRcept = new Set();
+    [...exchangeItems, ...generalItems].forEach((item) => {
+      const rName = (item.report_nm || '').trim();
+      if (/현금.*배당결정/.test(rName) && item.rcept_no && !seenDecisionRcept.has(item.rcept_no)) {
+        seenDecisionRcept.add(item.rcept_no);
+        decisionRceptNos.push(item.rcept_no);
+      }
+    });
 
-      Object.values(byRcept)
-        .sort((a, b) => (b.recordDate || '').localeCompare(a.recordDate || ''))
-        .forEach(d => decisions.push(d));
-    }
+    const parsedDecisions = await Promise.all(
+      decisionRceptNos.slice(0, 6).map((rNo) => fetchDividendDecisionFromDocument(apiKey, rNo))
+    );
+    const decisions = parsedDecisions
+      .filter(Boolean)
+      .sort((a, b) => (b.recordDate || b.payDate || '').localeCompare(a.recordDate || a.payDate || ''));
 
-    // B) 배당 관련 공시 목록 (list.json)
+    // B) 배당 관련 공시 목록 (중복 제거)
     const disclosures = [];
-    if (listRes.status === 'fulfilled' && listRes.value.data?.status === '000') {
-      (listRes.value.data.list || []).forEach(item => {
-        if (item.report_nm && /배당|분배/.test(item.report_nm)) {
-          disclosures.push({
-            rceptNo: item.rcept_no,
-            reportName: item.report_nm,
-            rceptDate: formatDotDate(item.rcept_dt),
-            flrName: item.flr_nm,
-            dartUrl: `https://dart.fss.or.kr/dsaf001/main.do?rcpNo=${item.rcept_no}`
-          });
-        }
-      });
-    }
+    const seenDisclosures = new Set();
+    [...exchangeItems, ...generalItems].forEach((item) => {
+      if (item.report_nm && /배당|분배/.test(item.report_nm) && !seenDisclosures.has(item.rcept_no)) {
+        seenDisclosures.add(item.rcept_no);
+        disclosures.push({
+          rceptNo: item.rcept_no,
+          reportName: item.report_nm.trim(),
+          rceptDate: formatDotDate(item.rcept_dt),
+          flrName: item.flr_nm,
+          dartUrl: `https://dart.fss.or.kr/dsaf001/main.do?rcpNo=${item.rcept_no}`
+        });
+      }
+    });
+    disclosures.sort((a, b) => (b.rceptDate || '').localeCompare(a.rceptDate || ''));
 
     // C) 사업보고서 공식 배당에 관한 사항 (alotMatter.json)
     let officialSummary = null;

@@ -1,6 +1,7 @@
 import axios from 'axios';
 import * as cheerio from 'cheerio';
 import iconv from 'iconv-lite';
+import { fetchSeibroEtfDistributions, inferCycleFromSeibro } from './seibro.js';
 
 // 인메모리 캐시
 const cache = new Map();
@@ -46,6 +47,12 @@ const ANNUAL_ETF_CODES = new Set([
   '423160', // KODEX KOFR금리액티브(합성)
   '449170', // TIGER KOFR금리액티브(합성)
   '357870'  // TIGER CD금리투자KIS(합성)
+]);
+
+// 월중(15일 전후) 지급 월배당 ETF 코드 목록
+const MID_MONTH_ETF_CODES = new Set([
+  '0052D0', // TIGER 코리아배당다우존스
+  '0104P0'  // TIGER 코리아배당다우존스위클리커버드콜
 ]);
 
 // 주요 대표 월배당 ETF 코드 목록
@@ -707,8 +714,12 @@ export async function getStockDividend(code) {
 
     // 4) ETF 종목 특화 처리 (분배금 및 월배당 주기 계산)
     let dividendCycle = '결산배당 (연 1회)';
+    let seibroDistributions = [];
 
     if (isEtf) {
+      seibroDistributions = await fetchSeibroEtfDistributions(code);
+      const seibroCycle = inferCycleFromSeibro(seibroDistributions);
+
       // 월배당 키워드 및 코드 검사 (리츠, 부동산, 인프라, 미국배당다우존스, 커버드콜, 프리미엄 등)
       const isMonthlyEtf =
         MONTHLY_DIVIDEND_CODES.has(code) ||
@@ -734,11 +745,13 @@ export async function getStockDividend(code) {
           name.includes('KOFR') ||
           name.includes('CD금리'));
 
-      dividendCycle = isMonthlyEtf
-        ? '월배당 (연 12회 분배)'
-        : isAnnualEtf
-        ? '연배당 (연 1회 분배)'
-        : '분기/연간 분배 (ETF)';
+      dividendCycle =
+        seibroCycle ||
+        (isMonthlyEtf
+          ? '월배당 (연 12회 분배)'
+          : isAnnualEtf
+          ? '연배당 (연 1회 분배)'
+          : '분기/연간 분배 (ETF)');
 
       // ETF의 경우 연간 분배율 기본 추정치
       if (!latestYield || latestYield === 0) {
@@ -820,51 +833,69 @@ export async function getStockDividend(code) {
     const detailedHistory = [];
 
     if (isEtf) {
-      const real2026 = REAL_MONTHLY_DISTRIBUTIONS[code]?.['2026년'];
-      if (real2026) {
-        for (let m = 12; m >= 1; m--) {
-          const val = real2026[m] ?? 0;
-          const mStr = m < 10 ? `0${m}` : `${m}`;
+      if (seibroDistributions.length > 0) {
+        const nowIso = new Date().toISOString().slice(0, 10);
+        seibroDistributions.forEach((row) => {
+          const isFuture = (row.payDate || row.recordDate || '') > nowIso;
           detailedHistory.push({
-            baseDate: `2026.${mStr}.`,
-            paymentMonth: m === 12 ? '예정' : `2026.${mStr}. (월말)`,
-            type: '월배당 (분배금)',
-            dps: val,
-            status: m === 12 ? '미도래' : val > 0 ? '지급완료' : '미지급'
+            baseDate: row.recordDot || '-',
+            paymentMonth: row.payDot || '-',
+            type: `${row.reason || '분배금'} (SEIBro)`,
+            dps: row.dps,
+            status: isFuture ? '예정' : '지급완료'
           });
-        }
-      } else if (dividendCycle.includes('월배당')) {
-        const monthlyEst = latestDps ? Math.round(latestDps / 12) : 0;
-        for (let m = 12; m >= 1; m--) {
-          const mStr = m < 10 ? `0${m}` : `${m}`;
-          detailedHistory.push({
-            baseDate: `2026.${mStr}.`,
-            paymentMonth: m === 12 ? '예정' : `2026.${mStr}. (월말)`,
-            type: '월배당 (분배금)',
-            dps: m === 12 ? 0 : monthlyEst,
-            status: m === 12 ? '미도래' : '지급완료'
-          });
-        }
-      } else if (dividendCycle.includes('연배당')) {
-        detailedHistory.push({
-          baseDate: '2026.11.',
-          paymentMonth: '2026.12. (예정)',
-          type: '연배당 (분배금)',
-          dps: latestDps || 0,
-          status: '예정'
         });
       } else {
-        const qEst = latestDps ? Math.round(latestDps / 4) : 0;
-        [10, 7, 4, 1].forEach((m) => {
-          const mStr = m < 10 ? `0${m}` : `${m}`;
+        const real2026 = REAL_MONTHLY_DISTRIBUTIONS[code]?.['2026년'];
+        const isMidMonthEtf =
+          MID_MONTH_ETF_CODES.has(code) || name.includes('코리아배당다우존스');
+        const payLabelSuffix = isMidMonthEtf ? '(15일 전후)' : '(월말)';
+
+        if (real2026) {
+          for (let m = 12; m >= 1; m--) {
+            const val = real2026[m] ?? 0;
+            const mStr = m < 10 ? `0${m}` : `${m}`;
+            detailedHistory.push({
+              baseDate: `2026.${mStr}.`,
+              paymentMonth: m === 12 ? '예정' : `2026.${mStr}. ${payLabelSuffix}`,
+              type: '월배당 (분배금)',
+              dps: val,
+              status: m === 12 ? '미도래' : val > 0 ? '지급완료' : '미지급'
+            });
+          }
+        } else if (dividendCycle.includes('월배당')) {
+          const monthlyEst = latestDps ? Math.round(latestDps / 12) : 0;
+          for (let m = 12; m >= 1; m--) {
+            const mStr = m < 10 ? `0${m}` : `${m}`;
+            detailedHistory.push({
+              baseDate: `2026.${mStr}.`,
+              paymentMonth: m === 12 && !isMidMonthEtf ? '예정' : `2026.${mStr}. ${payLabelSuffix}`,
+              type: '월배당 (분배금)',
+              dps: m === 12 && !isMidMonthEtf ? 0 : monthlyEst,
+              status: m === 12 ? '예정' : '지급완료'
+            });
+          }
+        } else if (dividendCycle.includes('연배당')) {
           detailedHistory.push({
-            baseDate: `2026.${mStr}.`,
-            paymentMonth: `2026.${mStr}.`,
-            type: '분기 분배금',
-            dps: qEst,
-            status: '지급완료'
+            baseDate: '2026.11.',
+            paymentMonth: '2026.12. (예정)',
+            type: '연배당 (분배금)',
+            dps: latestDps || 0,
+            status: '예정'
           });
-        });
+        } else {
+          const qEst = latestDps ? Math.round(latestDps / 4) : 0;
+          [10, 7, 4, 1].forEach((m) => {
+            const mStr = m < 10 ? `0${m}` : `${m}`;
+            detailedHistory.push({
+              baseDate: `2026.${mStr}.`,
+              paymentMonth: `2026.${mStr}.`,
+              type: '분기 분배금',
+              dps: qEst,
+              status: '지급완료'
+            });
+          });
+        }
       }
     } else {
       // 일반 주식: 네이버 finance/quarter API 호출로 실제 분기별 배당금(DPS) 조회
@@ -956,7 +987,8 @@ export async function getStockDividend(code) {
       },
       history,
       detailedHistory,
-      quarterlyHistory: []
+      quarterlyHistory: [],
+      seibroDistributions
     };
 
     if (currentPrice !== null || history.length > 0) {

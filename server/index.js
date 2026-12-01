@@ -965,11 +965,29 @@ function toIsoDate(dateStr) {
   return null;
 }
 
+const MID_MONTH_ETF_CODES = new Set([
+  '0052D0', // TIGER 코리아배당다우존스
+  '0104P0'  // TIGER 코리아배당다우존스위클리커버드콜
+]);
+
 function getLastDayOfMonthStr(year, month1to12) {
   const lastDate = new Date(year, month1to12, 0).getDate();
   const mStr = String(month1to12).padStart(2, '0');
   const dStr = String(lastDate).padStart(2, '0');
   return `${year}-${mStr}-${dStr}`;
+}
+
+function getMidMonthDateStr(year, month1to12, targetDay = 15, shiftForwardOnWeekend = false) {
+  const dt = new Date(year, month1to12 - 1, targetDay);
+  const dow = dt.getDay();
+  if (dow === 6) {
+    dt.setDate(dt.getDate() + (shiftForwardOnWeekend ? 2 : -1));
+  } else if (dow === 0) {
+    dt.setDate(dt.getDate() + (shiftForwardOnWeekend ? 1 : -2));
+  }
+  const mStr = String(dt.getMonth() + 1).padStart(2, '0');
+  const dStr = String(dt.getDate()).padStart(2, '0');
+  return `${dt.getFullYear()}-${mStr}-${dStr}`;
 }
 
 app.get('/api/portfolio/calendar', async (req, res) => {
@@ -1065,11 +1083,55 @@ app.get('/api/portfolio/calendar', async (req, res) => {
           return;
         }
 
-        // 국내 ETF: 월별 분배금, 연배당(연 1회), 또는 분기 분배금 일정 생성
+        // 국내 ETF: SEIBro 실제 분배금 지급이력 우선 사용, 미조회 시 기존 추정 폴백
         if (stockData.isEtf) {
+          if (Array.isArray(stockData.seibroDistributions) && stockData.seibroDistributions.length > 0) {
+            stockData.seibroDistributions.forEach((row, idx) => {
+              const dps = Math.round((row.dps || 0) * taxMult);
+              const totalAmount = Math.round(dps * h.quantity);
+              if (row.recordDate) {
+                events.push({
+                  id: `seibro-rec-${h.code}-${row.recordDate}-${idx}`,
+                  date: row.recordDate,
+                  eventType: 'RECORD',
+                  code: h.code,
+                  name: stockName,
+                  market: 'KR',
+                  currency: 'KRW',
+                  quantity: h.quantity,
+                  dps,
+                  totalAmount,
+                  divType: `${row.reason || '분배금'} 기준일`,
+                  source: 'SEIBro',
+                  dartUrl: null
+                });
+              }
+              if (row.payDate && dps > 0) {
+                events.push({
+                  id: `seibro-pay-${h.code}-${row.payDate}-${idx}`,
+                  date: row.payDate,
+                  eventType: 'PAY',
+                  code: h.code,
+                  name: stockName,
+                  market: 'KR',
+                  currency: 'KRW',
+                  quantity: h.quantity,
+                  dps,
+                  totalAmount,
+                  divType: `${row.reason || '분배금'} (ETF)`,
+                  source: 'SEIBro',
+                  dartUrl: null
+                });
+              }
+            });
+            return;
+          }
+
           const real2026 = REAL_MONTHLY_DISTRIBUTIONS[h.code]?.['2026년'];
           const isMonthly = stockData.dividendCycle?.includes('월배당');
           const isAnnual = stockData.dividendCycle?.includes('연배당');
+          const isMidMonth =
+            MID_MONTH_ETF_CODES.has(h.code) || stockName.includes('코리아배당다우존스');
           if (real2026) {
             for (let m = 1; m <= 11; m++) {
               const rawDps = real2026[m] || 0;
@@ -1077,7 +1139,7 @@ app.get('/api/portfolio/calendar', async (req, res) => {
               const dps = Math.round(rawDps * taxMult);
               events.push({
                 id: `etf-${h.code}-2026-${m}`,
-                date: getLastDayOfMonthStr(2026, m),
+                date: isMidMonth ? getMidMonthDateStr(2026, m, 17, true) : getLastDayOfMonthStr(2026, m),
                 eventType: 'PAY',
                 code: h.code,
                 name: stockName,
@@ -1094,10 +1156,28 @@ app.get('/api/portfolio/calendar', async (req, res) => {
           } else if (isMonthly && stockData.latest?.dps) {
             const rawM = stockData.latest.dps / 12;
             const dps = Math.round(rawM * taxMult);
-            for (let m = 1; m <= 11; m++) {
+            const maxMonth = isMidMonth ? 12 : 11;
+            for (let m = 1; m <= maxMonth; m++) {
+              if (isMidMonth) {
+                events.push({
+                  id: `etf-${h.code}-2026-${m}-rec`,
+                  date: getMidMonthDateStr(2026, m, 15, false),
+                  eventType: 'RECORD',
+                  code: h.code,
+                  name: stockName,
+                  market: 'KR',
+                  currency: 'KRW',
+                  quantity: h.quantity,
+                  dps,
+                  totalAmount: Math.round(dps * h.quantity),
+                  divType: '월중 배당 기준일 (ETF)',
+                  source: '예상 기준일',
+                  dartUrl: null
+                });
+              }
               events.push({
                 id: `etf-${h.code}-2026-${m}`,
-                date: getLastDayOfMonthStr(2026, m),
+                date: isMidMonth ? getMidMonthDateStr(2026, m, 17, true) : getLastDayOfMonthStr(2026, m),
                 eventType: 'PAY',
                 code: h.code,
                 name: stockName,

@@ -201,10 +201,11 @@ export const DividendCalendarView: React.FC<DividendCalendarViewProps> = ({
   }, [year, month, currentMonthPrefix]);
 
   const displayedListEvents = useMemo(() => {
+    const payOnly = monthEvents.filter((ev) => ev.eventType === 'PAY');
     if (selectedDate) {
-      return monthEvents.filter((ev) => ev.date === selectedDate);
+      return payOnly.filter((ev) => ev.date === selectedDate);
     }
-    return monthEvents;
+    return payOnly;
   }, [monthEvents, selectedDate]);
 
   return (
@@ -531,7 +532,7 @@ export const DividendCalendarView: React.FC<DividendCalendarViewProps> = ({
                 : `${year}년 ${month + 1}월 전체 배당 일정 (${displayedListEvents.length}건)`}
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              종목명을 클릭하면 상세 배당 조회 화면으로 이동합니다.
+              지급일 기준 배당 일정입니다. (기준/락일은 상단 달력에 표시되며, 종목명 클릭 시 상세 조회로 이동합니다.)
             </p>
           </div>
           {selectedDate && (

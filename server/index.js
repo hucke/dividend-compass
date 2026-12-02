@@ -279,7 +279,31 @@ async function simulateItems(items, market = 'KR', afterTax = false) {
         return;
       }
 
-      // 3) 국내 주식/ETF 분배 주기 적용
+      // 2-1) 국내 주식/ETF 실제 지급 내역(detailedHistory: 분기/결산 공시 및 SEIBro 실지급) 우선 반영
+      if (stockMarket === 'KR' && Array.isArray(data.detailedHistory) && data.detailedHistory.length > 0) {
+        const yearPrefix = `${yearLabel.replace(/\D/g, '').slice(0, 4)}.`;
+        const matchedReal = data.detailedHistory.filter((dh) => {
+          if (!dh.paymentMonth || !dh.paymentMonth.startsWith(yearPrefix)) return false;
+          if (!dh.dps || dh.dps <= 0) return false;
+          if (dh.status === '미도래') return false;
+          return true;
+        });
+
+        if (matchedReal.length > 0) {
+          matchedReal.forEach((dh) => {
+            const monthMatch = dh.paymentMonth.match(/^\d{4}\.(\d{2})/);
+            if (!monthMatch) return;
+            const mIdx = Number(monthMatch[1]) - 1;
+            if (mIdx < 0 || mIdx > 11) return;
+            const amount = dh.dps * itemTaxMult * item.quantity;
+            monthlyDividends[mIdx] += amount;
+            monthlyStockMap[mIdx][stockName] = (monthlyStockMap[mIdx][stockName] || 0) + amount;
+          });
+          return;
+        }
+      }
+
+      // 3) 국내 주식/ETF 분배 주기 적용 (실지급 상세 내역이 없는 연도/종목 폴백)
       const isMonthly = data.dividendCycle && data.dividendCycle.includes('월배당');
       const isAnnualEtf = data.isEtf && data.dividendCycle && data.dividendCycle.includes('연배당');
       const isQuarterly = data.dividendCycle && data.dividendCycle.includes('분기');

@@ -17,7 +17,9 @@ import {
   ArrowDown,
   Building2,
   Pencil,
-  ArrowRightLeft
+  ArrowRightLeft,
+  Link2,
+  RefreshCw
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -40,6 +42,7 @@ import {
 } from '../types';
 import { PortfolioHistory } from './PortfolioHistory';
 import { PortfolioDartAlerts } from './PortfolioDartAlerts';
+import { NhPlugSyncModal } from './NhPlugSyncModal';
 import { formatMoney, formatCompactAxis } from '../utils/format';
 import {
   BROKER_PRESETS,
@@ -160,6 +163,10 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
     name: string;
     quantity: number;
   } | null>(null);
+
+  // 나무증권(NH PLUG) 연동 모달 상태 및 원클릭 업데이트 상태
+  const [showNhSyncModal, setShowNhSyncModal] = useState(false);
+  const [syncingGroupId, setSyncingGroupId] = useState<string | null>(null);
 
   const [activeSubTab, setActiveSubTab] = useState<'calendar' | 'history'>('calendar');
   const [result, setResult] = useState<PortfolioSimulateResult | null>(null);
@@ -497,6 +504,41 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
     updateActiveGroupItems(newItems);
   };
 
+  // OpenAPI 연동 계좌 원클릭 잔고 업데이트
+  const handleQuickSyncNhGroup = async (g: PortfolioGroup) => {
+    if (!g.nhAcctNo) {
+      setActiveGroupId(g.id);
+      setShowNhSyncModal(true);
+      return;
+    }
+    setSyncingGroupId(g.id);
+    try {
+      const res = await fetch('/api/nhplug/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          acctNo: g.nhAcctNo,
+          market: g.market,
+          mode: 'replace',
+          targetGroupId: g.id
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || '계좌 잔고 업데이트 실패');
+      }
+      setGroups(data.groups);
+      setActiveGroupId(data.activeGroupId);
+      onGroupChange?.(data.activeGroupId);
+      setSaveSuccess(true);
+      setTimeout(() => setSaveSuccess(false), 2500);
+    } catch (err: any) {
+      alert(err.message || '나무증권 잔고 업데이트 중 오류가 발생했습니다.');
+    } finally {
+      setSyncingGroupId(null);
+    }
+  };
+
   const handleRemoveItem = (code: string) => {
     const newItems = items.filter((item) => item.code !== code);
     updateActiveGroupItems(newItems);
@@ -769,6 +811,24 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                                     {g.market === 'US' ? 'USD' : 'KRW'}
                                   </span>
                                 </button>
+                      {g.nhAcctNo && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleQuickSyncNhGroup(g);
+                          }}
+                          disabled={syncingGroupId === g.id}
+                          className={`px-1 py-2 opacity-75 hover:opacity-100 disabled:opacity-40 ${
+                            isActive ? 'text-white' : 'text-emerald-600 hover:text-emerald-800'
+                          }`}
+                          title={`나무증권(${g.nhAcctNo}) 잔고 바로 업데이트`}
+                        >
+                          <RefreshCw
+                            className={`w-3 h-3 ${syncingGroupId === g.id ? 'animate-spin' : ''}`}
+                          />
+                        </button>
+                      )}
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
@@ -804,7 +864,7 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                   });
                 })()}
 
-                <div className="pt-1">
+                <div className="pt-1 flex flex-wrap items-center gap-2">
                   <button
                     onClick={() => {
                       setEditingGroupId(null);
@@ -814,6 +874,14 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                   >
                     <FolderPlus className="w-4 h-4" />
                     새 계좌 추가
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowNhSyncModal(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 transition-all"
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                    나무증권 계좌 불러오기
                   </button>
                 </div>
               </div>
@@ -1069,13 +1137,39 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
             </p>
           </div>
 
-          <button
-            onClick={() => setShowSearch(!showSearch)}
-            className="flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl shadow-sm transition-all"
-          >
-            <Plus className="w-4 h-4" />
-            {activeMarket === 'US' ? '미국 종목 추가' : '국내 종목 추가'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {(activeGroup?.nhAcctNo || activeGroup?.broker === '나무증권(NH)') && activeGroup && (
+              <button
+                type="button"
+                onClick={() => handleQuickSyncNhGroup(activeGroup)}
+                disabled={syncingGroupId === activeGroup.id}
+                className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl shadow-sm transition-all disabled:opacity-50"
+                title={
+                  activeGroup.nhAcctNo
+                    ? `연결된 나무 계좌(${activeGroup.nhAcctNo}) 잔고·예수금 즉시 업데이트`
+                    : '나무증권 계좌번호를 연결하여 잔고 불러오기'
+                }
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${
+                    syncingGroupId === activeGroup.id ? 'animate-spin' : ''
+                  }`}
+                />
+                {syncingGroupId === activeGroup.id
+                  ? '업데이트 중...'
+                  : activeGroup.nhAcctNo
+                  ? '잔고 업데이트'
+                  : '나무 계좌 연결'}
+              </button>
+            )}
+            <button
+              onClick={() => setShowSearch(!showSearch)}
+              className="flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl shadow-sm transition-all"
+            >
+              <Plus className="w-4 h-4" />
+              {activeMarket === 'US' ? '미국 종목 추가' : '국내 종목 추가'}
+            </button>
+          </div>
         </div>
 
         {/* 종목 추가 검색 폼 (현재 그룹 시장 전용) */}
@@ -1130,6 +1224,21 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
               <div className="text-2xl font-bold text-slate-900">
                 {formatMoney(result.totalInvestment, activeCurrency)}
               </div>
+              {result.totalReturnRate != null && result.totalProfitLoss != null && (
+                <div
+                  className={`text-[11px] font-bold mt-1 ${
+                    result.totalReturnRate > 0
+                      ? 'text-rose-600'
+                      : result.totalReturnRate < 0
+                      ? 'text-blue-600'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  평가손익 {result.totalProfitLoss > 0 ? '+' : ''}
+                  {formatMoney(result.totalProfitLoss, activeCurrency)} ({result.totalReturnRate > 0 ? '+' : ''}
+                  {result.totalReturnRate.toFixed(2)}%)
+                </div>
+              )}
             </div>
 
             <div className="bg-emerald-50 rounded-xl p-4 border border-emerald-200">
@@ -1385,10 +1494,35 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                         <span className="ml-1 text-xs text-slate-500">주</span>
                       </td>
                       <td className="px-4 py-4 text-right whitespace-nowrap">
-                        {formatMoney(stock.currentPrice, cur)}
+                        <div>{formatMoney(stock.currentPrice, cur, true)}</div>
+                        {stock.purchasePrice && stock.purchasePrice > 0 && (
+                          <div className="text-[11px] text-slate-400">
+                            매수 {formatMoney(stock.purchasePrice, cur, true)}
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-4 text-right font-semibold text-slate-800 whitespace-nowrap">
-                        {formatMoney(stock.totalValue, cur)}
+                        <div>{formatMoney(stock.totalValue, cur)}</div>
+                        {stock.returnRate != null && (
+                          <div
+                            className={`text-[11px] font-bold ${
+                              stock.returnRate > 0
+                                ? 'text-rose-600'
+                                : stock.returnRate < 0
+                                ? 'text-blue-600'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            {stock.returnRate > 0 ? '+' : ''}
+                            {stock.returnRate.toFixed(2)}%
+                            {stock.profitLoss != null && (
+                              <span className="ml-1 font-medium">
+                                ({stock.profitLoss > 0 ? '+' : ''}
+                                {formatMoney(stock.profitLoss, cur)})
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-4 text-right whitespace-nowrap">
                         <div className="flex flex-col items-end gap-1">
@@ -1446,7 +1580,62 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                   );
                 });
                 })()
-              ) : (
+              ) : null}
+
+              {/* 예수금 항목 (OpenAPI 동기화 또는 예수금이 설정된 계좌) */}
+              {activeGroup?.cashBalance != null &&
+                (activeGroup.cashBalance > 0 || Boolean(activeGroup.cashSyncedAt)) && (() => {
+                  const cashVal = Number(activeGroup.cashBalance || 0);
+                  const totalWithCash = (result?.totalInvestment || 0) + cashVal;
+                  const cashWeight = totalWithCash > 0 ? (cashVal / totalWithCash) * 100 : 0;
+                  return (
+                    <tr className="bg-amber-50/40 hover:bg-amber-50/70 transition-colors">
+                      <td className="px-4 py-4 text-center text-xs text-slate-400">-</td>
+                      <td className="px-4 py-4">
+                        <div className="flex items-center gap-2">
+                          <span className="w-2.5 h-2.5 rounded-full flex-shrink-0 bg-amber-400"></span>
+                          <div>
+                            <div className="font-semibold text-slate-900 flex items-center gap-1.5">
+                              <span>예수금</span>
+                              <span className="text-[10px] px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 border border-amber-200 font-bold">
+                                현금
+                              </span>
+                            </div>
+                            <div className="text-xs font-mono text-slate-400">CASH</div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-4 py-4 text-right text-slate-400">-</td>
+                      <td className="px-4 py-4 text-right text-slate-400">-</td>
+                      <td className="px-4 py-4 text-right font-semibold text-slate-800 whitespace-nowrap">
+                        {formatMoney(cashVal, activeCurrency, true)}
+                      </td>
+                      <td className="px-4 py-4 text-right whitespace-nowrap">
+                        <div className="flex flex-col items-end gap-1">
+                          <span className="text-xs font-bold text-amber-700">
+                            {cashWeight.toFixed(1)}%
+                          </span>
+                          <div className="w-16 h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-amber-400"
+                              style={{ width: `${Math.min(cashWeight, 100)}%` }}
+                            ></div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-4 py-4 text-right text-slate-400">-</td>
+                      <td className="px-4 py-4 text-right text-slate-400">-</td>
+                      <td className="px-4 py-4 text-right text-slate-400">-</td>
+                      <td className="px-4 py-4 text-center text-xs text-slate-400">-</td>
+                    </tr>
+                  );
+                })()}
+
+              {(!result || !result.items || result.items.length === 0) &&
+                !(
+                  activeGroup?.cashBalance != null &&
+                  (activeGroup.cashBalance > 0 || Boolean(activeGroup.cashSyncedAt))
+                ) && !loading && (
                 <tr>
                   <td colSpan={10} className="py-12 text-center text-slate-400">
                     등록된 종목이 없습니다. 우측 상단의 '종목 추가' 버튼을 눌러 주식을 등록해보세요.
@@ -1739,6 +1928,21 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
           </div>
         </div>
       )}
+
+      {/* 나무증권(NH PLUG) 계좌 불러오기 모달 */}
+      <NhPlugSyncModal
+        isOpen={showNhSyncModal}
+        onClose={() => setShowNhSyncModal(false)}
+        existingGroups={groups}
+        currentGroupId={activeGroupId}
+        onSynced={(updatedGroups, nextActiveId) => {
+          setGroups(updatedGroups);
+          setActiveGroupId(nextActiveId);
+          setSelectedBrokerFilter('ALL');
+          setSelectedOwnerFilter('ALL');
+          onGroupChange?.(nextActiveId);
+        }}
+      />
     </div>
   );
 };

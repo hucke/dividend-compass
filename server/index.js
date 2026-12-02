@@ -21,6 +21,14 @@ import {
   saveGeminiApiKey,
   chatWithPortfolioGemini
 } from './gemini.js';
+import {
+  getNhPlugCredentials,
+  saveNhPlugCredentials,
+  deleteNhPlugCredentials,
+  listNhAccounts,
+  fetchNhKrBalance,
+  fetchNhUsBalance
+} from './nhplug.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -146,6 +154,8 @@ async function simulateItems(items, market = 'KR', afterTax = false) {
   const taxMult = getTaxMultiplier(market, afterTax);
   let totalInvestment = 0;
   let totalAnnualDividend = 0;
+  let totalCostBasis = 0;
+  let totalEvalWithCost = 0;
   const itemsDetail = [];
   const stockDataList = [];
 
@@ -167,6 +177,17 @@ async function simulateItems(items, market = 'KR', afterTax = false) {
     totalInvestment += itemInv;
     totalAnnualDividend += itemDiv;
 
+    const purchasePrice = Number(item.purchasePrice) > 0 ? Number(item.purchasePrice) : null;
+    let profitLoss = null;
+    let returnRate = null;
+    if (purchasePrice !== null) {
+      const cost = purchasePrice * qty;
+      profitLoss = roundCurrency(itemInv - cost, stockMarket);
+      returnRate = Number((((price - purchasePrice) / purchasePrice) * 100).toFixed(2));
+      totalCostBasis += cost;
+      totalEvalWithCost += itemInv;
+    }
+
     stockDataList.push({
       item,
       data,
@@ -186,6 +207,9 @@ async function simulateItems(items, market = 'KR', afterTax = false) {
       quantity: item.quantity,
       includedInCalendar: item.includedInCalendar !== false,
       currentPrice: price,
+      purchasePrice: purchasePrice !== null ? roundCurrency(purchasePrice, stockMarket) : null,
+      profitLoss,
+      returnRate,
       dps: roundCurrency(dps, stockMarket),
       yield: Number(yld.toFixed(2)),
       totalValue: roundCurrency(itemInv, stockMarket),
@@ -386,11 +410,20 @@ async function simulateItems(items, market = 'KR', afterTax = false) {
     ? '2026년'
     : (availableYears[availableYears.length - 1] || '최근');
 
+  const totalProfitLoss = totalCostBasis > 0 ? roundCurrency(totalEvalWithCost - totalCostBasis, market) : null;
+  const totalReturnRate =
+    totalCostBasis > 0
+      ? Number((((totalEvalWithCost - totalCostBasis) / totalCostBasis) * 100).toFixed(2))
+      : null;
+
   return {
     market,
     currency: market === 'US' ? 'USD' : 'KRW',
     afterTax,
     totalInvestment: roundCurrency(totalInvestment, market),
+    totalCostBasis: totalCostBasis > 0 ? roundCurrency(totalCostBasis, market) : null,
+    totalProfitLoss,
+    totalReturnRate,
     totalAnnualDividend: roundCurrency(totalAnnualDividend, market),
     portfolioYield: Number(portfolioYield.toFixed(2)),
     availableYears,
@@ -513,6 +546,7 @@ app.get('/api/portfolio/overview', async (req, res) => {
     const { groups } = loadPortfolioGroups();
 
     let totalInvestmentKrw = 0;
+    let totalCashKrw = 0;
     let totalAnnualDividendKrw = 0;
     let krInvestmentKrw = 0;
     let usInvestmentKrw = 0;
@@ -528,6 +562,8 @@ app.get('/api/portfolio/overview', async (req, res) => {
       const mult = group.market === 'US' ? exchangeRate : 1;
 
       const invKrw = Math.round(sim.totalInvestment * mult);
+      const cashBalance = Number(group.cashBalance || 0);
+      const cashKrw = Math.round(cashBalance * mult);
       const divKrw = Math.round(sim.totalAnnualDividend * mult);
       const preTaxDivKrw = afterTax
         ? Math.round(divKrw / getTaxMultiplier(group.market || 'KR', true))
@@ -542,6 +578,7 @@ app.get('/api/portfolio/overview', async (req, res) => {
           : isDefaultTaxLimitIncluded(ownerType, accountType);
 
       totalInvestmentKrw += invKrw;
+      totalCashKrw += cashKrw;
       totalAnnualDividendKrw += divKrw;
 
       if (group.market === 'US') {
@@ -566,6 +603,8 @@ app.get('/api/portfolio/overview', async (req, res) => {
         totalInvestmentOriginal: sim.totalInvestment,
         totalAnnualDividendOriginal: sim.totalAnnualDividend,
         totalInvestmentKrw: invKrw,
+        cashBalance,
+        cashKrw,
         totalAnnualDividendKrw: divKrw,
         preTaxAnnualDividendKrw: preTaxDivKrw,
         portfolioYield: sim.portfolioYield
@@ -691,6 +730,7 @@ app.get('/api/portfolio/overview', async (req, res) => {
       exchangeRate,
       exchangeUpdatedAt: fxInfo.updatedAt,
       totalInvestmentKrw,
+      totalCashKrw,
       totalAnnualDividendKrw,
       overallYield,
       breakdown: {
@@ -741,6 +781,7 @@ app.get('/api/portfolio/investment-overview', async (req, res) => {
     const brokerMap = new Map();
     const accountTypeMap = new Map();
     let totalInvestmentKrw = 0;
+    let totalCashKrw = 0;
     let krInvestmentKrw = 0;
     let usInvestmentKrw = 0;
     let totalHoldingRows = 0;
@@ -749,6 +790,7 @@ app.get('/api/portfolio/investment-overview', async (req, res) => {
       const groupBroker = g.broker || '미지정';
       const groupAccountType = g.accountType || 'GENERAL';
       const groupMarket = g.market || 'KR';
+      totalCashKrw += Math.round(Number(g.cashBalance || 0) * (groupMarket === 'US' ? exchangeRate : 1));
 
       if (!brokerMap.has(groupBroker)) {
         brokerMap.set(groupBroker, {
@@ -885,6 +927,7 @@ app.get('/api/portfolio/investment-overview', async (req, res) => {
       exchangeUpdatedAt: fxInfo.updatedAt,
       summary: {
         totalInvestmentKrw,
+        totalCashKrw,
         krInvestmentKrw,
         usInvestmentKrw,
         krWeight:
@@ -1494,6 +1537,166 @@ app.get('/api/portfolio/calendar', async (req, res) => {
   } catch (err) {
     console.error('Calendar API error:', err);
     res.status(500).json({ error: '배당 캘린더 조회 중 오류가 발생했습니다.' });
+  }
+});
+
+// --- NH투자증권(나무증권) PLUG OpenAPI 연동 엔드포인트 ---
+
+app.get('/api/nhplug/status', (req, res) => {
+  const { appKey, appSecret, env, source } = getNhPlugCredentials();
+  const maskedKey = appKey
+    ? `${appKey.slice(0, 4)}****${appKey.slice(-4)}`
+    : '';
+  res.json({
+    configured: Boolean(appKey && appSecret),
+    env,
+    source,
+    maskedKey
+  });
+});
+
+app.post('/api/nhplug/credentials', (req, res) => {
+  const { appKey, appSecret, env = 'live' } = req.body;
+  if (!appKey || !appKey.trim() || !appSecret || !appSecret.trim()) {
+    return res.status(400).json({ error: 'App Key와 App Secret을 모두 입력하세요.' });
+  }
+  try {
+    const saved = saveNhPlugCredentials({ appKey, appSecret, env });
+    res.json({ status: 'ok', ...saved });
+  } catch (err) {
+    res.status(500).json({ error: err.message || '나무증권 API 키 저장 실패' });
+  }
+});
+
+app.delete('/api/nhplug/credentials', (req, res) => {
+  try {
+    deleteNhPlugCredentials();
+    res.json({ status: 'ok', configured: false });
+  } catch (err) {
+    res.status(500).json({ error: err.message || '나무증권 API 키 삭제 실패' });
+  }
+});
+
+app.get('/api/nhplug/accounts', async (req, res) => {
+  try {
+    const accounts = await listNhAccounts();
+    res.json({ accounts });
+  } catch (err) {
+    console.error('NHPLUG accounts error:', err.message);
+    res.status(400).json({ error: err.message || '나무증권 계좌 목록 조회 실패' });
+  }
+});
+
+app.post('/api/nhplug/balance', async (req, res) => {
+  const { acctNo, market = 'KR' } = req.body;
+  if (!acctNo || !String(acctNo).trim()) {
+    return res.status(400).json({ error: '조회할 계좌번호를 선택하세요.' });
+  }
+  try {
+    const cleanAcct = String(acctNo).trim();
+    const balance =
+      market === 'US'
+        ? await fetchNhUsBalance(cleanAcct)
+        : await fetchNhKrBalance(cleanAcct);
+    res.json(balance);
+  } catch (err) {
+    console.error('NHPLUG balance error:', err.message);
+    res.status(400).json({ error: err.message || '나무증권 잔고 조회 실패' });
+  }
+});
+
+app.post('/api/nhplug/sync', async (req, res) => {
+  const {
+    acctNo,
+    market = 'KR',
+    mode = 'new',
+    targetGroupId,
+    groupName,
+    accountType = 'GENERAL',
+    ownerType = 'SELF',
+    ownerLabel = '',
+    includeInTaxLimit
+  } = req.body;
+
+  if (!acctNo || !String(acctNo).trim()) {
+    return res.status(400).json({ error: '동기화할 계좌번호를 선택하세요.' });
+  }
+
+  try {
+    const cleanAcct = String(acctNo).trim();
+    const balance =
+      market === 'US'
+        ? await fetchNhUsBalance(cleanAcct)
+        : await fetchNhKrBalance(cleanAcct);
+
+    const syncedItems = (balance.items || []).map((it) => ({
+      code: it.code,
+      name: it.name,
+      quantity: it.quantity,
+      purchasePrice: it.purchasePrice,
+      includedInCalendar: true
+    }));
+
+    const currentData = loadPortfolioGroups();
+    let updatedGroups = [...currentData.groups];
+    let nextActiveId = currentData.activeGroupId;
+
+    const cashBalance = Number(balance.summary?.deposit || 0);
+    const cashSyncedAt = new Date().toISOString();
+
+    if (mode === 'replace' && targetGroupId) {
+      updatedGroups = updatedGroups.map((g) =>
+        g.id === targetGroupId
+          ? {
+              ...g,
+              broker: g.broker && g.broker !== '미지정' ? g.broker : '나무증권(NH)',
+              nhAcctNo: cleanAcct,
+              cashBalance,
+              cashSyncedAt,
+              items: syncedItems
+            }
+          : g
+      );
+      nextActiveId = targetGroupId;
+    } else {
+      const newId = `group-${Date.now()}`;
+      const resolvedTaxLimit =
+        typeof includeInTaxLimit === 'boolean'
+          ? includeInTaxLimit
+          : isDefaultTaxLimitIncluded(ownerType, accountType);
+      const newGroup = {
+        id: newId,
+        name:
+          (groupName || '').trim() ||
+          `나무 ${cleanAcct.slice(0, 3)}-${cleanAcct.slice(-4)} (${market === 'US' ? '미국' : '국내'})`,
+        broker: '나무증권(NH)',
+        nhAcctNo: cleanAcct,
+        accountType,
+        ownerType,
+        ownerLabel: ownerType === 'OTHER' ? ownerLabel : '',
+        includeInTaxLimit: resolvedTaxLimit,
+        cashBalance,
+        cashSyncedAt,
+        market: market === 'US' ? 'US' : 'KR',
+        items: syncedItems
+      };
+      updatedGroups.push(newGroup);
+      nextActiveId = newId;
+    }
+
+    savePortfolioGroups({ activeGroupId: nextActiveId, groups: updatedGroups });
+
+    res.json({
+      status: 'ok',
+      activeGroupId: nextActiveId,
+      groups: updatedGroups,
+      syncedCount: syncedItems.length,
+      summary: balance.summary,
+      rspMsg: balance.rspMsg
+    });
+  } catch (err) {
+    console.error('NHPLUG sync error:', err.message);
+    res.status(400).json({ error: err.message || '나무증권 계좌 동기화 실패' });
   }
 });
 

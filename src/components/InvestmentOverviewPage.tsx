@@ -220,6 +220,11 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
             <div className="text-[11px] text-slate-500 mt-1">
               {summary.totalAccountCount}개 계좌 통합 원화 환산
             </div>
+            {(summary.totalCashKrw || 0) > 0 && (
+              <div className="text-[11px] font-semibold text-emerald-700 mt-0.5">
+                보유 예수금: {formatMoney(summary.totalCashKrw || 0, 'KRW')}
+              </div>
+            )}
           </div>
 
           {/* 보유 종목 개수 */}

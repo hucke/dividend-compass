@@ -205,6 +205,11 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
             <div className="text-2xl font-extrabold text-slate-900">
               {formatMoney(data.totalInvestmentKrw, 'KRW')}
             </div>
+            {(data.totalCashKrw || 0) > 0 && (
+              <div className="text-[11px] font-semibold text-slate-600 mt-1">
+                보유 예수금 (원화 환산): {formatMoney(data.totalCashKrw || 0, 'KRW')}
+              </div>
+            )}
             <div className="mt-2 space-y-1">
               <div className="flex justify-between text-[11px] font-medium text-slate-500">
                 <span>🇰🇷 국내 {krInvRatio.toFixed(1)}%</span>

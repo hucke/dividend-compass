@@ -101,6 +101,9 @@ export interface PortfolioGroup {
   ownerType?: FundOwnerType;
   ownerLabel?: string;
   includeInTaxLimit?: boolean;
+  cashBalance?: number;
+  cashSyncedAt?: string;
+  nhAcctNo?: string;
   market: MarketType;
   items: PortfolioItem[];
 }
@@ -153,6 +156,9 @@ export interface PortfolioSimulateResult {
   currency?: CurrencyType;
   afterTax?: boolean;
   totalInvestment: number;
+  totalCostBasis?: number | null;
+  totalProfitLoss?: number | null;
+  totalReturnRate?: number | null;
   totalAnnualDividend: number;
   portfolioYield: number;
   availableYears?: string[];
@@ -165,6 +171,9 @@ export interface PortfolioSimulateResult {
     quantity: number;
     includedInCalendar?: boolean;
     currentPrice: number;
+    purchasePrice?: number | null;
+    profitLoss?: number | null;
+    returnRate?: number | null;
     dps: number;
     yield: number;
     totalValue: number;
@@ -179,6 +188,7 @@ export interface PortfolioOverviewResult {
   exchangeRate: number;
   exchangeUpdatedAt: string;
   totalInvestmentKrw: number;
+  totalCashKrw?: number;
   totalAnnualDividendKrw: number;
   overallYield: number;
   breakdown: {
@@ -201,6 +211,8 @@ export interface PortfolioOverviewResult {
     totalInvestmentOriginal: number;
     totalAnnualDividendOriginal: number;
     totalInvestmentKrw: number;
+    cashBalance?: number;
+    cashKrw?: number;
     totalAnnualDividendKrw: number;
     preTaxAnnualDividendKrw?: number;
     portfolioYield: number;
@@ -210,6 +222,8 @@ export interface PortfolioOverviewResult {
     accountCount: number;
     itemCount: number;
     totalInvestmentKrw: number;
+    cashBalance?: number;
+    cashKrw?: number;
     totalAnnualDividendKrw: number;
     portfolioYield: number;
   }[];
@@ -220,6 +234,8 @@ export interface PortfolioOverviewResult {
     accountCount: number;
     itemCount: number;
     totalInvestmentKrw: number;
+    cashBalance?: number;
+    cashKrw?: number;
     totalAnnualDividendKrw: number;
     preTaxAnnualDividendKrw: number;
     portfolioYield: number;
@@ -346,6 +362,7 @@ export interface InvestmentOverviewResult {
   exchangeUpdatedAt: string;
   summary: {
     totalInvestmentKrw: number;
+    totalCashKrw?: number;
     krInvestmentKrw: number;
     usInvestmentKrw: number;
     krWeight: number;

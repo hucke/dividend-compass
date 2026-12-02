@@ -51,6 +51,7 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
 
   const [marketFilter, setMarketFilter] = useState<MarketFilter>('ALL');
   const [brokerFilter, setBrokerFilter] = useState<string>('ALL');
+  const [ownerFilter, setOwnerFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [sortConfig, setSortConfig] = useState<{
     key: SortKey;
@@ -113,6 +114,12 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
       ) {
         return false;
       }
+      if (
+        ownerFilter !== 'ALL' &&
+        !h.accounts.some((acc) => (acc.ownerLabel || '나의 자금') === ownerFilter)
+      ) {
+        return false;
+      }
       if (q) {
         const matchName = h.name.toLowerCase().includes(q);
         const matchCode = h.code.toLowerCase().includes(q);
@@ -136,7 +143,7 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
       }
       return ((a[sortConfig.key] as number) - (b[sortConfig.key] as number)) * dir;
     });
-  }, [data, marketFilter, brokerFilter, searchQuery, sortConfig]);
+  }, [data, marketFilter, brokerFilter, ownerFilter, searchQuery, sortConfig]);
 
   if (loading && !data) {
     return (
@@ -451,6 +458,26 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
               {data.brokerWeights.map((b) => (
                 <option key={b.broker} value={b.broker}>
                   {b.broker}
+                </option>
+              ))}
+            </select>
+
+            {/* 자금 용도 필터 */}
+            <select
+              value={ownerFilter}
+              onChange={(e) => setOwnerFilter(e.target.value)}
+              className="px-2.5 py-1.5 text-xs font-semibold border border-slate-200 rounded-lg bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            >
+              <option value="ALL">전체 용도</option>
+              {Array.from(
+                new Set(
+                  data.holdings.flatMap((h) =>
+                    h.accounts.map((acc) => acc.ownerLabel || '나의 자금')
+                  )
+                )
+              ).map((oLabel) => (
+                <option key={oLabel} value={oLabel}>
+                  {oLabel}
                 </option>
               ))}
             </select>

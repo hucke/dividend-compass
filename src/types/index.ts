@@ -83,6 +83,8 @@ export interface HighDividendItem {
 
 export type AccountType = 'GENERAL' | 'ISA' | 'PENSION' | 'IRP' | 'OVERSEAS' | 'OTHER';
 
+export type FundOwnerType = 'SELF' | 'CHILD' | 'GROUP' | 'OTHER';
+
 export interface PortfolioItem {
   code: string;
   name?: string;
@@ -96,6 +98,9 @@ export interface PortfolioGroup {
   name: string;
   broker?: string;
   accountType?: AccountType;
+  ownerType?: FundOwnerType;
+  ownerLabel?: string;
+  includeInTaxLimit?: boolean;
   market: MarketType;
   items: PortfolioItem[];
 }
@@ -187,6 +192,9 @@ export interface PortfolioOverviewResult {
     name: string;
     broker?: string;
     accountType?: AccountType;
+    ownerType?: FundOwnerType;
+    ownerLabel?: string;
+    includeInTaxLimit?: boolean;
     market: MarketType;
     currency: CurrencyType;
     itemCount: number;
@@ -194,6 +202,7 @@ export interface PortfolioOverviewResult {
     totalAnnualDividendOriginal: number;
     totalInvestmentKrw: number;
     totalAnnualDividendKrw: number;
+    preTaxAnnualDividendKrw?: number;
     portfolioYield: number;
   }[];
   brokerSummaries?: {
@@ -204,6 +213,27 @@ export interface PortfolioOverviewResult {
     totalAnnualDividendKrw: number;
     portfolioYield: number;
   }[];
+  ownerSummaries?: {
+    ownerKey: string;
+    ownerType: FundOwnerType;
+    ownerLabel: string;
+    accountCount: number;
+    itemCount: number;
+    totalInvestmentKrw: number;
+    totalAnnualDividendKrw: number;
+    preTaxAnnualDividendKrw: number;
+    portfolioYield: number;
+  }[];
+  taxLimitSummary?: {
+    limitKrw: number;
+    taxableSelfDividendKrw: number;
+    exemptSelfDividendKrw: number;
+    totalSelfDividendKrw: number;
+    remainingKrw: number;
+    usagePercent: number;
+    isExceeded: boolean;
+    includedGroupNames: string[];
+  };
   availableYears: string[];
   currentYear: string;
   yearlyMonthlyDividends: Record<string, MonthlyDividendItem[]>;
@@ -288,6 +318,8 @@ export interface InvestmentHoldingAccount {
   broker: string;
   accountName: string;
   accountType: AccountType;
+  ownerType?: FundOwnerType;
+  ownerLabel?: string;
   quantity: number;
   valueKrw: number;
 }

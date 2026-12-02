@@ -6,7 +6,10 @@ import {
   Percent,
   Calendar,
   RefreshCw,
-  ArrowRight
+  ArrowRight,
+  ShieldCheck,
+  ShieldAlert,
+  Users
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -22,6 +25,8 @@ import { formatMoney, formatCompactAxis } from '../utils/format';
 import {
   getAccountTypeLabel,
   getAccountTypeBadgeClass,
+  getFundOwnerLabel,
+  getFundOwnerBadgeClass,
   normalizeBrokerName
 } from '../utils/accounts';
 
@@ -246,6 +251,161 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
         </div>
       </div>
 
+      {/* 1-1. 내 명의 금융소득종합과세(연 2,000만원) 모니터링 + 자금 용도별 요약 */}
+      {data.taxLimitSummary && (() => {
+        const tls = data.taxLimitSummary;
+        const pct = Math.min(100, tls.usagePercent);
+        const isWarn = !tls.isExceeded && tls.usagePercent >= 80;
+        return (
+          <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div
+                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                    tls.isExceeded
+                      ? 'bg-red-50 text-red-600'
+                      : isWarn
+                      ? 'bg-amber-50 text-amber-600'
+                      : 'bg-emerald-50 text-emerald-600'
+                  }`}
+                >
+                  {tls.isExceeded || isWarn ? (
+                    <ShieldAlert className="w-5 h-5" />
+                  ) : (
+                    <ShieldCheck className="w-5 h-5" />
+                  )}
+                </div>
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h2 className="text-base font-bold text-slate-900">
+                      내 명의 배당금 연 2,000만 원 모니터링 (금융소득종합과세 기준)
+                    </h2>
+                    <span
+                      className={`text-xs px-2.5 py-0.5 rounded-full font-bold border ${
+                        tls.isExceeded
+                          ? 'bg-red-50 text-red-700 border-red-200'
+                          : isWarn
+                          ? 'bg-amber-50 text-amber-700 border-amber-200'
+                          : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      }`}
+                    >
+                      {tls.isExceeded
+                        ? '2,000만원 초과 (종합과세 대상)'
+                        : isWarn
+                        ? '한도 주의 (80% 이상)'
+                        : '안전 (한도 이내)'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-1">
+                    내 명의 과세 계좌(나의 자금 + 모임 자금 일반·해외 계좌, 세전 기준) 합산이며, ISA·연금저축·IRP 및 자녀 자금은 제외됩니다.
+                  </p>
+                </div>
+              </div>
+
+              <div className="text-right">
+                <div className="text-xl font-extrabold text-slate-900">
+                  {formatMoney(tls.taxableSelfDividendKrw, 'KRW')}{' '}
+                  <span className="text-sm font-semibold text-slate-400">
+                    / {formatMoney(tls.limitKrw, 'KRW')}
+                  </span>
+                </div>
+                <div className="text-xs text-slate-500 mt-0.5">
+                  {tls.isExceeded ? (
+                    <span className="text-red-600 font-bold">
+                      기준 초과 +{formatMoney(tls.taxableSelfDividendKrw - tls.limitKrw, 'KRW')} ({tls.usagePercent}%)
+                    </span>
+                  ) : (
+                    <span>
+                      여유 한도 <strong className="text-emerald-700">{formatMoney(tls.remainingKrw, 'KRW')}</strong> ({tls.usagePercent}% 사용)
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* 게이지 바 */}
+            <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all duration-500 ${
+                  tls.isExceeded
+                    ? 'bg-red-500'
+                    : isWarn
+                    ? 'bg-amber-500'
+                    : 'bg-emerald-500'
+                }`}
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div className="bg-slate-50 rounded-xl p-3 border border-slate-200/70">
+                <span className="text-slate-500">종합과세 합산 대상 (세전)</span>
+                <div className="text-sm font-bold text-slate-900 mt-0.5">
+                  {formatMoney(tls.taxableSelfDividendKrw, 'KRW')}
+                </div>
+              </div>
+              <div className="bg-slate-50 rounded-xl p-3 border border-slate-200/70">
+                <span className="text-slate-500">내 명의 절세계좌 제외분 (ISA·연금·IRP)</span>
+                <div className="text-sm font-bold text-violet-700 mt-0.5">
+                  {formatMoney(tls.exemptSelfDividendKrw, 'KRW')}
+                </div>
+              </div>
+              <div className="bg-slate-50 rounded-xl p-3 border border-slate-200/70">
+                <span className="text-slate-500">내 명의 전체 배당금 (세전 합계)</span>
+                <div className="text-sm font-bold text-indigo-700 mt-0.5">
+                  {formatMoney(tls.totalSelfDividendKrw, 'KRW')}
+                </div>
+              </div>
+            </div>
+
+            {/* 자금 용도별 요약 */}
+            {data.ownerSummaries && data.ownerSummaries.length > 0 && (
+              <div className="pt-4 border-t border-slate-100">
+                <div className="flex items-center justify-between mb-3">
+                  <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                    <Users className="w-3.5 h-3.5 text-slate-500" />
+                    자금 용도별 자산 · 배당 현황
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {data.ownerSummaries.map((o) => (
+                    <div
+                      key={o.ownerKey}
+                      className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span
+                          className={`text-[11px] px-2 py-0.5 rounded border font-bold ${getFundOwnerBadgeClass(
+                            o.ownerType
+                          )}`}
+                        >
+                          {o.ownerLabel}
+                        </span>
+                        <span className="text-[11px] text-slate-400">
+                          {o.accountCount}계좌 · {o.itemCount}종목
+                        </span>
+                      </div>
+                      <div className="flex items-baseline justify-between text-xs pt-1">
+                        <span className="text-slate-500">평가금</span>
+                        <span className="font-bold text-slate-900">
+                          {formatMoney(o.totalInvestmentKrw, 'KRW')}
+                        </span>
+                      </div>
+                      <div className="flex items-baseline justify-between text-xs">
+                        <span className="text-slate-500">연 배당 ({afterTax ? '세후' : '세전'})</span>
+                        <span className="font-bold text-indigo-700">
+                          {formatMoney(o.totalAnnualDividendKrw, 'KRW')}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
       {/* 2. 포트폴리오 그룹별 요약 테이블 */}
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
         <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
@@ -310,6 +470,18 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
                             )}`}
                           >
                             {getAccountTypeLabel(g.accountType)}
+                          </span>
+                        )}
+                        <span
+                          className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold ${getFundOwnerBadgeClass(
+                            g.ownerType
+                          )}`}
+                        >
+                          {getFundOwnerLabel(g.ownerType, g.ownerLabel)}
+                        </span>
+                        {g.includeInTaxLimit && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">
+                            2천만 합산
                           </span>
                         )}
                       </div>
@@ -447,7 +619,25 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
             <span className="text-slate-600 text-xs font-semibold">
               캘린더 포함 계좌 선택 ({activeGroupIdSet.size} / {data.groups.length}개)
             </span>
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+              {Array.from(
+                new Set(data.groups.map((g) => getFundOwnerLabel(g.ownerType, g.ownerLabel)))
+              ).map((oLabel) => (
+                <button
+                  key={oLabel}
+                  type="button"
+                  onClick={() =>
+                    setIncludedGroupIds(
+                      data.groups
+                        .filter((g) => getFundOwnerLabel(g.ownerType, g.ownerLabel) === oLabel)
+                        .map((g) => g.id)
+                    )
+                  }
+                  className="px-2 py-1 rounded-md bg-white border border-slate-200 text-slate-600 hover:text-emerald-700 hover:border-emerald-300 transition-colors"
+                >
+                  {oLabel}만
+                </button>
+              ))}
               <button
                 type="button"
                 onClick={() => setIncludedGroupIds(data.groups.map((g) => g.id))}

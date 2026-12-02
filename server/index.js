@@ -483,6 +483,27 @@ app.post('/api/portfolio/simulate', async (req, res) => {
   }
 });
 
+function getOwnerLabel(ownerType, ownerLabel) {
+  if (ownerType === 'OTHER' && ownerLabel && ownerLabel.trim()) return ownerLabel.trim();
+  switch (ownerType) {
+    case 'GROUP':
+      return '모임 자금';
+    case 'CHILD':
+      return '자녀 자금';
+    case 'OTHER':
+      return '직접 입력';
+    default:
+      return '나의 자금';
+  }
+}
+
+function isDefaultTaxLimitIncluded(ownerType, accountType) {
+  // 자녀 자금만 별도 명의이므로 제외, 나의 자금/모임 자금/기타는 내 명의이므로 ISA·연금·IRP만 제외하고 합산
+  if (ownerType === 'CHILD') return false;
+  if (accountType === 'ISA' || accountType === 'PENSION' || accountType === 'IRP') return false;
+  return true;
+}
+
 // 전체 그룹 통합 종합 배당 현황 API (실시간 환율 적용 원화 환산 합산)
 app.get('/api/portfolio/overview', async (req, res) => {
   const afterTax = req.query.afterTax === 'true';
@@ -508,6 +529,17 @@ app.get('/api/portfolio/overview', async (req, res) => {
 
       const invKrw = Math.round(sim.totalInvestment * mult);
       const divKrw = Math.round(sim.totalAnnualDividend * mult);
+      const preTaxDivKrw = afterTax
+        ? Math.round(divKrw / getTaxMultiplier(group.market || 'KR', true))
+        : divKrw;
+
+      const ownerType = group.ownerType || 'SELF';
+      const ownerLabel = getOwnerLabel(ownerType, group.ownerLabel);
+      const accountType = group.accountType || 'GENERAL';
+      const includeInTaxLimit =
+        typeof group.includeInTaxLimit === 'boolean'
+          ? group.includeInTaxLimit
+          : isDefaultTaxLimitIncluded(ownerType, accountType);
 
       totalInvestmentKrw += invKrw;
       totalAnnualDividendKrw += divKrw;
@@ -524,7 +556,10 @@ app.get('/api/portfolio/overview', async (req, res) => {
         id: group.id,
         name: group.name,
         broker: group.broker || '미지정',
-        accountType: group.accountType || 'GENERAL',
+        accountType,
+        ownerType,
+        ownerLabel,
+        includeInTaxLimit,
         market: group.market,
         currency: sim.currency,
         itemCount: (group.items || []).length,
@@ -532,6 +567,7 @@ app.get('/api/portfolio/overview', async (req, res) => {
         totalAnnualDividendOriginal: sim.totalAnnualDividend,
         totalInvestmentKrw: invKrw,
         totalAnnualDividendKrw: divKrw,
+        preTaxAnnualDividendKrw: preTaxDivKrw,
         portfolioYield: sim.portfolioYield
       });
 
@@ -581,6 +617,67 @@ app.get('/api/portfolio/overview', async (req, res) => {
         : 0
     }));
 
+    // 자금 용도별 요약 집계
+    const ownerMap = new Map();
+    for (const g of groupSummaries) {
+      const oKey = g.ownerType === 'OTHER' ? `OTHER:${g.ownerLabel}` : g.ownerType;
+      if (!ownerMap.has(oKey)) {
+        ownerMap.set(oKey, {
+          ownerKey: oKey,
+          ownerType: g.ownerType,
+          ownerLabel: g.ownerLabel,
+          accountCount: 0,
+          itemCount: 0,
+          totalInvestmentKrw: 0,
+          totalAnnualDividendKrw: 0,
+          preTaxAnnualDividendKrw: 0,
+          portfolioYield: 0
+        });
+      }
+      const oEntry = ownerMap.get(oKey);
+      oEntry.accountCount += 1;
+      oEntry.itemCount += g.itemCount;
+      oEntry.totalInvestmentKrw += g.totalInvestmentKrw;
+      oEntry.totalAnnualDividendKrw += g.totalAnnualDividendKrw;
+      oEntry.preTaxAnnualDividendKrw += g.preTaxAnnualDividendKrw;
+    }
+    const ownerSummaries = Array.from(ownerMap.values()).map((o) => ({
+      ...o,
+      portfolioYield:
+        o.totalInvestmentKrw > 0
+          ? Number(((o.totalAnnualDividendKrw / o.totalInvestmentKrw) * 100).toFixed(2))
+          : 0
+    }));
+
+    // 내 명의 연 2,000만원 금융소득종합과세 모니터링 집계 (세전 기준, 모임자금 내 명의 포함, ISA/연금/IRP 및 자녀 제외)
+    const LIMIT_KRW = 20000000;
+    let taxableSelfDividendKrw = 0;
+    let exemptSelfDividendKrw = 0;
+    const includedGroupNames = [];
+
+    for (const g of groupSummaries) {
+      if (g.includeInTaxLimit) {
+        taxableSelfDividendKrw += g.preTaxAnnualDividendKrw;
+        includedGroupNames.push(
+          g.broker && g.broker !== '미지정' ? `${g.broker} · ${g.name}` : g.name
+        );
+      } else if (g.ownerType !== 'CHILD') {
+        exemptSelfDividendKrw += g.preTaxAnnualDividendKrw;
+      }
+    }
+
+    const totalSelfDividendKrw = taxableSelfDividendKrw + exemptSelfDividendKrw;
+    const taxLimitSummary = {
+      limitKrw: LIMIT_KRW,
+      taxableSelfDividendKrw,
+      exemptSelfDividendKrw,
+      totalSelfDividendKrw,
+      remainingKrw: Math.max(0, LIMIT_KRW - taxableSelfDividendKrw),
+      usagePercent: Number(((taxableSelfDividendKrw / LIMIT_KRW) * 100).toFixed(1)),
+      isExceeded: taxableSelfDividendKrw > LIMIT_KRW,
+      includedGroupNames
+    };
+
     const availableYears = Array.from(yearSet).sort((a, b) => a.localeCompare(b));
     const defaultYear = availableYears.includes('2026년')
       ? '2026년'
@@ -604,6 +701,8 @@ app.get('/api/portfolio/overview', async (req, res) => {
       },
       groups: groupSummaries,
       brokerSummaries,
+      ownerSummaries,
+      taxLimitSummary,
       availableYears,
       currentYear: defaultYear,
       yearlyMonthlyDividends: combinedYearlyMap
@@ -730,6 +829,8 @@ app.get('/api/portfolio/investment-overview', async (req, res) => {
           broker: groupBroker,
           accountName: g.name,
           accountType: groupAccountType,
+          ownerType: g.ownerType || 'SELF',
+          ownerLabel: getOwnerLabel(g.ownerType || 'SELF', g.ownerLabel),
           quantity: qty,
           valueKrw: valKrw
         });

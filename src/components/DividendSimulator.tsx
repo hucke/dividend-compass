@@ -35,7 +35,8 @@ import {
   PortfolioHistoryResult,
   StockSearchResult,
   MarketType,
-  AccountType
+  AccountType,
+  FundOwnerType
 } from '../types';
 import { PortfolioHistory } from './PortfolioHistory';
 import { PortfolioDartAlerts } from './PortfolioDartAlerts';
@@ -43,8 +44,12 @@ import { formatMoney, formatCompactAxis } from '../utils/format';
 import {
   BROKER_PRESETS,
   ACCOUNT_TYPE_OPTIONS,
+  FUND_OWNER_OPTIONS,
   getAccountTypeLabel,
   getAccountTypeBadgeClass,
+  getFundOwnerLabel,
+  getFundOwnerBadgeClass,
+  isDefaultTaxLimitIncluded,
   normalizeBrokerName
 } from '../utils/accounts';
 
@@ -131,6 +136,9 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
   const [newGroupBroker, setNewGroupBroker] = useState<string>(BROKER_PRESETS[0]);
   const [newGroupCustomBroker, setNewGroupCustomBroker] = useState<string>('');
   const [newGroupAccountType, setNewGroupAccountType] = useState<AccountType>('GENERAL');
+  const [newGroupOwnerType, setNewGroupOwnerType] = useState<FundOwnerType>('SELF');
+  const [newGroupOwnerLabel, setNewGroupOwnerLabel] = useState<string>('');
+  const [newGroupIncludeInTaxLimit, setNewGroupIncludeInTaxLimit] = useState<boolean>(true);
 
   // 기존 계좌(그룹) 수정 폼 상태
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
@@ -138,9 +146,13 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
   const [editGroupBroker, setEditGroupBroker] = useState<string>(BROKER_PRESETS[0]);
   const [editGroupCustomBroker, setEditGroupCustomBroker] = useState('');
   const [editGroupAccountType, setEditGroupAccountType] = useState<AccountType>('GENERAL');
+  const [editGroupOwnerType, setEditGroupOwnerType] = useState<FundOwnerType>('SELF');
+  const [editGroupOwnerLabel, setEditGroupOwnerLabel] = useState<string>('');
+  const [editGroupIncludeInTaxLimit, setEditGroupIncludeInTaxLimit] = useState<boolean>(true);
 
-  // 증권사 필터
+  // 증권사 / 자금 용도 필터
   const [selectedBrokerFilter, setSelectedBrokerFilter] = useState<string>('ALL');
+  const [selectedOwnerFilter, setSelectedOwnerFilter] = useState<string>('ALL');
 
   // 계좌 간 종목 이동 모달 상태
   const [movingStock, setMovingStock] = useState<{
@@ -368,6 +380,9 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
       name: newGroupName.trim(),
       broker: resolvedBroker,
       accountType: newGroupAccountType,
+      ownerType: newGroupOwnerType,
+      ownerLabel: newGroupOwnerType === 'OTHER' ? newGroupOwnerLabel.trim() : '',
+      includeInTaxLimit: newGroupIncludeInTaxLimit,
       market: newGroupMarket,
       items: []
     };
@@ -375,8 +390,10 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
     setGroups(updatedGroups);
     setActiveGroupId(newId);
     setSelectedBrokerFilter('ALL');
+    setSelectedOwnerFilter('ALL');
     setNewGroupName('');
     setNewGroupCustomBroker('');
+    setNewGroupOwnerLabel('');
     setShowNewGroupForm(false);
     saveGroupsToServer(updatedGroups, newId);
   };
@@ -385,11 +402,20 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
   const handleStartEditGroup = (g: PortfolioGroup) => {
     const brokerName = normalizeBrokerName(g.broker);
     const isPreset = (BROKER_PRESETS as readonly string[]).includes(brokerName);
+    const oType = g.ownerType || 'SELF';
+    const aType = g.accountType || 'GENERAL';
     setEditingGroupId(g.id);
     setEditGroupName(g.name);
     setEditGroupBroker(isPreset ? brokerName : brokerName === '미지정' ? BROKER_PRESETS[0] : '__CUSTOM__');
     setEditGroupCustomBroker(!isPreset && brokerName !== '미지정' ? brokerName : '');
-    setEditGroupAccountType(g.accountType || 'GENERAL');
+    setEditGroupAccountType(aType);
+    setEditGroupOwnerType(oType);
+    setEditGroupOwnerLabel(g.ownerLabel || '');
+    setEditGroupIncludeInTaxLimit(
+      typeof g.includeInTaxLimit === 'boolean'
+        ? g.includeInTaxLimit
+        : isDefaultTaxLimitIncluded(oType, aType)
+    );
     setShowNewGroupForm(false);
   };
 
@@ -407,7 +433,10 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
             ...g,
             name: editGroupName.trim(),
             broker: resolvedBroker,
-            accountType: editGroupAccountType
+            accountType: editGroupAccountType,
+            ownerType: editGroupOwnerType,
+            ownerLabel: editGroupOwnerType === 'OTHER' ? editGroupOwnerLabel.trim() : '',
+            includeInTaxLimit: editGroupIncludeInTaxLimit
           }
         : g
     );
@@ -525,13 +554,24 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
     <div className="space-y-6">
       {/* 1. 증권사 및 계좌(포트폴리오 그룹) 선택 바 */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
-        {/* 증권사별 필터 바 */}
+        {/* 증권사별 · 자금 용도별 필터 바 */}
         {(() => {
           const brokerList = Array.from(new Set(groups.map((g) => normalizeBrokerName(g.broker))));
-          const visibleGroups =
-            selectedBrokerFilter === 'ALL'
-              ? groups
-              : groups.filter((g) => normalizeBrokerName(g.broker) === selectedBrokerFilter);
+          const ownerKeys = Array.from(
+            new Set(groups.map((g) => getFundOwnerLabel(g.ownerType, g.ownerLabel)))
+          );
+          const visibleGroups = groups.filter((g) => {
+            if (selectedBrokerFilter !== 'ALL' && normalizeBrokerName(g.broker) !== selectedBrokerFilter) {
+              return false;
+            }
+            if (
+              selectedOwnerFilter !== 'ALL' &&
+              getFundOwnerLabel(g.ownerType, g.ownerLabel) !== selectedOwnerFilter
+            ) {
+              return false;
+            }
+            return true;
+          });
 
           return (
             <>
@@ -567,6 +607,35 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                       </button>
                     );
                   })}
+                  {ownerKeys.length > 1 && (
+                    <>
+                      <span className="text-slate-300 mx-1">|</span>
+                      <span className="text-[11px] font-semibold text-slate-500 mr-0.5">용도:</span>
+                      <button
+                        onClick={() => setSelectedOwnerFilter('ALL')}
+                        className={`px-2 py-1 rounded-lg text-xs font-semibold transition-colors ${
+                          selectedOwnerFilter === 'ALL'
+                            ? 'bg-indigo-600 text-white'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }`}
+                      >
+                        전체
+                      </button>
+                      {ownerKeys.map((oLabel) => (
+                        <button
+                          key={oLabel}
+                          onClick={() => setSelectedOwnerFilter(oLabel)}
+                          className={`px-2 py-1 rounded-lg text-xs font-semibold transition-colors ${
+                            selectedOwnerFilter === oLabel
+                              ? 'bg-indigo-600 text-white'
+                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                          }`}
+                        >
+                          {oLabel}
+                        </button>
+                      ))}
+                    </>
+                  )}
                 </div>
 
                 {/* 세전 / 세후 실수령액 토글 */}
@@ -599,70 +668,107 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                 </div>
               </div>
 
-              {/* 증권사별 계좌 탭 목록 (증권사마다 별도 줄로 표시) */}
-              <div className="space-y-2">
+              {/* 자금목적별 계좌 탭 목록 (자금목적마다 별도 줄로 표시) */}
+              <div className="space-y-2.5">
                 {(() => {
-                  const brokerEntries: [string, PortfolioGroup[]][] = [];
-                  const brokerMap = new Map<string, PortfolioGroup[]>();
+                  const ownerEntries: {
+                    label: string;
+                    ownerType?: FundOwnerType;
+                    groups: PortfolioGroup[];
+                  }[] = [];
+                  const ownerMap = new Map<string, number>();
+
                   visibleGroups.forEach((g) => {
-                    const bName = normalizeBrokerName(g.broker);
-                    if (!brokerMap.has(bName)) {
-                      const arr: PortfolioGroup[] = [];
-                      brokerMap.set(bName, arr);
-                      brokerEntries.push([bName, arr]);
+                    const oLabel = getFundOwnerLabel(g.ownerType, g.ownerLabel);
+                    if (!ownerMap.has(oLabel)) {
+                      ownerMap.set(oLabel, ownerEntries.length);
+                      ownerEntries.push({
+                        label: oLabel,
+                        ownerType: g.ownerType,
+                        groups: []
+                      });
                     }
-                    brokerMap.get(bName)!.push(g);
+                    ownerEntries[ownerMap.get(oLabel)!].groups.push(g);
                   });
 
-                  return brokerEntries.map(([bName, brokerGroups]) => (
-                    <div
-                      key={bName}
-                      className="flex flex-wrap items-center gap-2 py-1 border-b border-slate-50 last:border-b-0"
-                    >
-                      <span className="inline-flex items-center gap-1 min-w-[104px] px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-bold shrink-0">
-                        <Building2 className="w-3.5 h-3.5 text-slate-500" />
-                        {bName}
-                      </span>
+                  return ownerEntries.map((section) => {
+                    const sortedGroups = [...section.groups].sort((a, b) => {
+                      const bA = normalizeBrokerName(a.broker);
+                      const bB = normalizeBrokerName(b.broker);
+                      if (bA !== bB) {
+                        if (bA === '미지정') return 1;
+                        if (bB === '미지정') return -1;
+                        return bA.localeCompare(bB, 'ko');
+                      }
+                      return a.name.localeCompare(b.name, 'ko');
+                    });
 
-                      <div className="flex flex-wrap items-center gap-2">
-                        {brokerGroups.map((g) => {
-                          const isActive = g.id === activeGroupId;
-                  return (
-                    <div
-                      key={g.id}
-                      className={`inline-flex items-center rounded-xl border text-xs font-semibold transition-all ${
-                        isActive
-                          ? g.market === 'US'
-                            ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                            : 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
-                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                      }`}
-                    >
-                      <button
-                        onClick={() => handleSelectGroup(g.id)}
-                        className="pl-3.5 pr-2 py-2 flex items-center gap-1.5"
+                    return (
+                      <div
+                        key={section.label}
+                        className="flex flex-wrap items-center gap-2 py-1.5 border-b border-slate-100 last:border-b-0"
                       >
-                        <span>{g.market === 'US' ? '🇺🇸' : '🇰🇷'}</span>
-                        <span>{g.name}</span>
-                        {g.accountType && (
-                          <span
-                            className={`text-[10px] px-1.5 py-0.5 rounded border ${
-                              isActive
-                                ? 'bg-white/15 text-white border-white/30'
-                                : getAccountTypeBadgeClass(g.accountType)
-                            }`}
-                          >
-                            {getAccountTypeLabel(g.accountType)}
-                          </span>
-                        )}
                         <span
-                          className={`text-[10px] px-1.5 py-0.5 rounded-full ${
-                            isActive ? 'bg-white/20 text-white' : 'bg-slate-200/70 text-slate-600'
-                          }`}
+                          className={`inline-flex items-center justify-center min-w-[96px] px-2.5 py-1.5 rounded-lg border text-xs font-bold shrink-0 ${getFundOwnerBadgeClass(
+                            section.ownerType
+                          )}`}
                         >
-                          {g.market === 'US' ? 'USD' : 'KRW'}
+                          {section.label}
                         </span>
-                      </button>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          {sortedGroups.map((g) => {
+                            const isActive = g.id === activeGroupId;
+                            const bName = normalizeBrokerName(g.broker);
+                            return (
+                              <div
+                                key={g.id}
+                                className={`inline-flex items-center rounded-xl border text-xs font-semibold transition-all ${
+                                  isActive
+                                    ? g.market === 'US'
+                                      ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                                      : 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                                }`}
+                              >
+                                <button
+                                  onClick={() => handleSelectGroup(g.id)}
+                                  className="pl-3 pr-2 py-1.5 flex items-center gap-1.5"
+                                >
+                                  <span>{g.market === 'US' ? '🇺🇸' : '🇰🇷'}</span>
+                                  {bName !== '미지정' && (
+                                    <span
+                                      className={`text-[10px] px-1.5 py-0.5 rounded font-bold ${
+                                        isActive
+                                          ? 'bg-white/20 text-white'
+                                          : 'bg-white text-slate-700 border border-slate-200'
+                                      }`}
+                                    >
+                                      {bName}
+                                    </span>
+                                  )}
+                                  <span>{g.name}</span>
+                                  {g.accountType && (
+                                    <span
+                                      className={`text-[10px] px-1.5 py-0.5 rounded border ${
+                                        isActive
+                                          ? 'bg-white/15 text-white border-white/30'
+                                          : getAccountTypeBadgeClass(g.accountType)
+                                      }`}
+                                    >
+                                      {getAccountTypeLabel(g.accountType)}
+                                    </span>
+                                  )}
+                                  <span
+                                    className={`text-[10px] px-1.5 py-0.5 rounded-full ${
+                                      isActive
+                                        ? 'bg-white/20 text-white'
+                                        : 'bg-slate-200/70 text-slate-600'
+                                    }`}
+                                  >
+                                    {g.market === 'US' ? 'USD' : 'KRW'}
+                                  </span>
+                                </button>
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
@@ -690,11 +796,12 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                         </button>
                       )}
                     </div>
-                  );
+                          );
                         })}
+                        </div>
                       </div>
-                    </div>
-                  ));
+                    );
+                  });
                 })()}
 
                 <div className="pt-1">
@@ -743,7 +850,11 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
             )}
             <select
               value={newGroupAccountType}
-              onChange={(e) => setNewGroupAccountType(e.target.value as AccountType)}
+              onChange={(e) => {
+                const nextAcc = e.target.value as AccountType;
+                setNewGroupAccountType(nextAcc);
+                setNewGroupIncludeInTaxLimit(isDefaultTaxLimitIncluded(newGroupOwnerType, nextAcc));
+              }}
               className="px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
             >
               {ACCOUNT_TYPE_OPTIONS.map((opt) => (
@@ -752,6 +863,39 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                 </option>
               ))}
             </select>
+            <select
+              value={newGroupOwnerType}
+              onChange={(e) => {
+                const nextOwner = e.target.value as FundOwnerType;
+                setNewGroupOwnerType(nextOwner);
+                setNewGroupIncludeInTaxLimit(isDefaultTaxLimitIncluded(nextOwner, newGroupAccountType));
+              }}
+              className="px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            >
+              {FUND_OWNER_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            {newGroupOwnerType === 'OTHER' && (
+              <input
+                type="text"
+                value={newGroupOwnerLabel}
+                onChange={(e) => setNewGroupOwnerLabel(e.target.value)}
+                placeholder="용도 직접 입력 (예: 부모님)"
+                className="w-36 px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            )}
+            <label className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg bg-slate-50 border border-slate-200 text-xs font-medium text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={newGroupIncludeInTaxLimit}
+                onChange={(e) => setNewGroupIncludeInTaxLimit(e.target.checked)}
+                className="w-3.5 h-3.5 rounded border-slate-300 text-emerald-600"
+              />
+              <span>2천만 합산</span>
+            </label>
             <input
               type="text"
               value={newGroupName}
@@ -823,7 +967,11 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
             )}
             <select
               value={editGroupAccountType}
-              onChange={(e) => setEditGroupAccountType(e.target.value as AccountType)}
+              onChange={(e) => {
+                const nextAcc = e.target.value as AccountType;
+                setEditGroupAccountType(nextAcc);
+                setEditGroupIncludeInTaxLimit(isDefaultTaxLimitIncluded(editGroupOwnerType, nextAcc));
+              }}
               className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
             >
               {ACCOUNT_TYPE_OPTIONS.map((opt) => (
@@ -832,6 +980,39 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                 </option>
               ))}
             </select>
+            <select
+              value={editGroupOwnerType}
+              onChange={(e) => {
+                const nextOwner = e.target.value as FundOwnerType;
+                setEditGroupOwnerType(nextOwner);
+                setEditGroupIncludeInTaxLimit(isDefaultTaxLimitIncluded(nextOwner, editGroupAccountType));
+              }}
+              className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            >
+              {FUND_OWNER_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            {editGroupOwnerType === 'OTHER' && (
+              <input
+                type="text"
+                value={editGroupOwnerLabel}
+                onChange={(e) => setEditGroupOwnerLabel(e.target.value)}
+                placeholder="용도 직접 입력"
+                className="w-32 px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            )}
+            <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={editGroupIncludeInTaxLimit}
+                onChange={(e) => setEditGroupIncludeInTaxLimit(e.target.checked)}
+                className="w-3.5 h-3.5 rounded border-slate-300 text-emerald-600"
+              />
+              <span>2천만 합산</span>
+            </label>
             <input
               type="text"
               value={editGroupName}

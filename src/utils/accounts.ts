@@ -1,4 +1,4 @@
-import { AccountType } from '../types';
+import { AccountType, FundOwnerType } from '../types';
 
 export const BROKER_PRESETS = [
   '미래에셋증권',
@@ -18,6 +18,13 @@ export const ACCOUNT_TYPE_OPTIONS: { value: AccountType; label: string; shortLab
   { value: 'OTHER', label: '기타 계좌', shortLabel: '기타' },
 ];
 
+export const FUND_OWNER_OPTIONS: { value: FundOwnerType; label: string; description: string }[] = [
+  { value: 'SELF', label: '나의 자금', description: '본인 명의 개인 투자 자금' },
+  { value: 'GROUP', label: '모임 자금', description: '본인 명의 모임/공동 자금 (세금은 내 명의 기준)' },
+  { value: 'CHILD', label: '자녀 자금', description: '자녀 명의 자금 (내 금융소득 한도 제외)' },
+  { value: 'OTHER', label: '직접 입력', description: '기타 용도 자금' },
+];
+
 export function getAccountTypeLabel(accountType?: AccountType): string {
   const found = ACCOUNT_TYPE_OPTIONS.find((opt) => opt.value === accountType);
   return found ? found.shortLabel : '일반';
@@ -35,6 +42,44 @@ export function getAccountTypeBadgeClass(accountType?: AccountType): string {
     default:
       return 'bg-slate-100 text-slate-600 border-slate-200';
   }
+}
+
+export function getFundOwnerLabel(ownerType?: FundOwnerType, ownerLabel?: string): string {
+  if (ownerType === 'OTHER' && ownerLabel?.trim()) {
+    return ownerLabel.trim();
+  }
+  const found = FUND_OWNER_OPTIONS.find((opt) => opt.value === ownerType);
+  return found ? found.label : '나의 자금';
+}
+
+export function getFundOwnerBadgeClass(ownerType?: FundOwnerType): string {
+  switch (ownerType) {
+    case 'GROUP':
+      return 'bg-teal-50 text-teal-700 border-teal-200';
+    case 'CHILD':
+      return 'bg-pink-50 text-pink-700 border-pink-200';
+    case 'OTHER':
+      return 'bg-orange-50 text-orange-700 border-orange-200';
+    default:
+      return 'bg-sky-50 text-sky-700 border-sky-200';
+  }
+}
+
+/**
+ * 기본 금융소득종합과세(연 2,000만원) 합산 대상 여부 판별:
+ * - 자녀 자금(CHILD): 별도 명의이므로 제외
+ * - 나의 자금(SELF), 모임 자금(GROUP, 내 명의), 기타(OTHER):
+ *   ISA / 연금저축(PENSION) / IRP 계좌는 제외, 일반/해외/기타 계좌는 포함
+ */
+export function isDefaultTaxLimitIncluded(
+  ownerType?: FundOwnerType,
+  accountType?: AccountType
+): boolean {
+  if (ownerType === 'CHILD') return false;
+  if (accountType === 'ISA' || accountType === 'PENSION' || accountType === 'IRP') {
+    return false;
+  }
+  return true;
 }
 
 export function normalizeBrokerName(broker?: string): string {

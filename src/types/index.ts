@@ -104,6 +104,8 @@ export interface PortfolioGroup {
   cashBalance?: number;
   cashSyncedAt?: string;
   nhAcctNo?: string;
+  kiwoomLinked?: boolean;
+  kiwoomProfileId?: string;
   market: MarketType;
   items: PortfolioItem[];
 }

@@ -29,6 +29,14 @@ import {
   fetchNhKrBalance,
   fetchNhUsBalance
 } from './nhplug.js';
+import {
+  listKiwoomProfiles,
+  getKiwoomCredentials,
+  saveKiwoomProfile,
+  deleteKiwoomProfile,
+  fetchKiwoomKrBalance,
+  fetchKiwoomUsBalance
+} from './kiwoom.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1697,6 +1705,178 @@ app.post('/api/nhplug/sync', async (req, res) => {
   } catch (err) {
     console.error('NHPLUG sync error:', err.message);
     res.status(400).json({ error: err.message || '나무증권 계좌 동기화 실패' });
+  }
+});
+
+// --- 키움증권 REST API 연동 엔드포인트 (계좌별 멀티 App Key 지원) ---
+
+app.get('/api/kiwoom/status', (req, res) => {
+  const profiles = listKiwoomProfiles();
+  const first = profiles[0];
+  res.json({
+    configured: profiles.length > 0,
+    profiles,
+    env: first?.env || 'live',
+    source: first?.source || 'config',
+    maskedKey: first?.maskedKey || ''
+  });
+});
+
+app.post('/api/kiwoom/profiles', (req, res) => {
+  const { id, label, appKey, appSecret, env = 'live' } = req.body || {};
+  if (!id && (!appKey || !appKey.trim() || !appSecret || !appSecret.trim())) {
+    return res.status(400).json({ error: 'App Key와 Secret Key를 모두 입력하세요.' });
+  }
+  try {
+    const saved = saveKiwoomProfile({ id, label, appKey, appSecret, env });
+    res.json({ status: 'ok', configured: saved.profiles.length > 0, ...saved });
+  } catch (err) {
+    res.status(400).json({ error: err.message || '키움증권 API 키 저장 실패' });
+  }
+});
+
+app.delete('/api/kiwoom/profiles/:id', (req, res) => {
+  try {
+    const profiles = deleteKiwoomProfile(req.params.id);
+    res.json({ status: 'ok', configured: profiles.length > 0, profiles });
+  } catch (err) {
+    res.status(500).json({ error: err.message || '키움증권 API 키 삭제 실패' });
+  }
+});
+
+// 레거시 단일 키 엔드포인트 호환
+app.post('/api/kiwoom/credentials', (req, res) => {
+  const { id, label, appKey, appSecret, env = 'live' } = req.body || {};
+  if (!id && (!appKey || !appKey.trim() || !appSecret || !appSecret.trim())) {
+    return res.status(400).json({ error: 'App Key와 Secret Key를 모두 입력하세요.' });
+  }
+  try {
+    const saved = saveKiwoomProfile({ id, label, appKey, appSecret, env });
+    res.json({ status: 'ok', configured: saved.profiles.length > 0, ...saved });
+  } catch (err) {
+    res.status(400).json({ error: err.message || '키움증권 API 키 저장 실패' });
+  }
+});
+
+app.delete('/api/kiwoom/credentials', (req, res) => {
+  try {
+    const profiles = deleteKiwoomProfile();
+    res.json({ status: 'ok', configured: profiles.length > 0, profiles });
+  } catch (err) {
+    res.status(500).json({ error: err.message || '키움증권 API 키 삭제 실패' });
+  }
+});
+
+app.post('/api/kiwoom/balance', async (req, res) => {
+  const { profileId, market = 'KR' } = req.body || {};
+  try {
+    const balance =
+      market === 'US'
+        ? await fetchKiwoomUsBalance(profileId)
+        : await fetchKiwoomKrBalance(profileId);
+    res.json(balance);
+  } catch (err) {
+    console.error('KIWOOM balance error:', err.message);
+    res.status(400).json({ error: err.message || '키움증권 잔고 조회 실패' });
+  }
+});
+
+app.post('/api/kiwoom/sync', async (req, res) => {
+  const {
+    profileId,
+    market = 'KR',
+    mode = 'new',
+    targetGroupId,
+    groupName,
+    accountType = 'GENERAL',
+    ownerType = 'SELF',
+    ownerLabel = '',
+    includeInTaxLimit
+  } = req.body || {};
+
+  try {
+    const cred = getKiwoomCredentials(profileId);
+    const resolvedProfileId = cred.id || profileId || '';
+    const isUs = market === 'US';
+    const balance = isUs
+      ? await fetchKiwoomUsBalance(resolvedProfileId)
+      : await fetchKiwoomKrBalance(resolvedProfileId);
+
+    const syncedItems = (balance.items || []).map((it) => ({
+      code: it.code,
+      name: it.name,
+      quantity: it.quantity,
+      purchasePrice: it.purchasePrice,
+      includedInCalendar: true
+    }));
+
+    const currentData = loadPortfolioGroups();
+    let updatedGroups = [...currentData.groups];
+    let nextActiveId = currentData.activeGroupId;
+
+    const cashBalance = Number(
+      isUs
+        ? balance.summary?.deposit ?? 0
+        : balance.summary?.d2Deposit ?? balance.summary?.deposit ?? 0
+    );
+    const cashSyncedAt = new Date().toISOString();
+
+    if (mode === 'replace' && targetGroupId) {
+      updatedGroups = updatedGroups.map((g) =>
+        g.id === targetGroupId
+          ? {
+              ...g,
+              broker: g.broker && g.broker !== '미지정' ? g.broker : '키움증권',
+              kiwoomLinked: true,
+              kiwoomProfileId: resolvedProfileId || g.kiwoomProfileId,
+              cashBalance,
+              cashSyncedAt,
+              items: syncedItems
+            }
+          : g
+      );
+      nextActiveId = targetGroupId;
+    } else {
+      const newId = `group-${Date.now()}`;
+      const resolvedTaxLimit =
+        typeof includeInTaxLimit === 'boolean'
+          ? includeInTaxLimit
+          : isDefaultTaxLimitIncluded(ownerType, accountType);
+      const defaultName = cred.label
+        ? `${cred.label} (${isUs ? '미국' : '국내'})`
+        : `키움증권 (${isUs ? '미국' : '국내'})`;
+      const newGroup = {
+        id: newId,
+        name: (groupName || '').trim() || defaultName,
+        broker: '키움증권',
+        kiwoomLinked: true,
+        kiwoomProfileId: resolvedProfileId,
+        accountType,
+        ownerType,
+        ownerLabel: ownerType === 'OTHER' ? ownerLabel : '',
+        includeInTaxLimit: resolvedTaxLimit,
+        cashBalance,
+        cashSyncedAt,
+        market: isUs ? 'US' : 'KR',
+        items: syncedItems
+      };
+      updatedGroups.push(newGroup);
+      nextActiveId = newId;
+    }
+
+    savePortfolioGroups({ activeGroupId: nextActiveId, groups: updatedGroups });
+
+    res.json({
+      status: 'ok',
+      activeGroupId: nextActiveId,
+      groups: updatedGroups,
+      syncedCount: syncedItems.length,
+      summary: balance.summary,
+      rspMsg: balance.rspMsg
+    });
+  } catch (err) {
+    console.error('KIWOOM sync error:', err.message);
+    res.status(400).json({ error: err.message || '키움증권 계좌 동기화 실패' });
   }
 });
 

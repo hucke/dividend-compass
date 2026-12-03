@@ -43,6 +43,7 @@ import {
 import { PortfolioHistory } from './PortfolioHistory';
 import { PortfolioDartAlerts } from './PortfolioDartAlerts';
 import { NhPlugSyncModal } from './NhPlugSyncModal';
+import { KiwoomSyncModal } from './KiwoomSyncModal';
 import { formatMoney, formatCompactAxis } from '../utils/format';
 import {
   BROKER_PRESETS,
@@ -164,8 +165,9 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
     quantity: number;
   } | null>(null);
 
-  // 나무증권(NH PLUG) 연동 모달 상태 및 원클릭 업데이트 상태
+  // 증권사 OpenAPI 연동 모달 상태 및 원클릭 업데이트 상태
   const [showNhSyncModal, setShowNhSyncModal] = useState(false);
+  const [showKiwoomSyncModal, setShowKiwoomSyncModal] = useState(false);
   const [syncingGroupId, setSyncingGroupId] = useState<string | null>(null);
 
   const [activeSubTab, setActiveSubTab] = useState<'calendar' | 'history'>('calendar');
@@ -539,6 +541,41 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
     }
   };
 
+  // 키움증권 REST API 연동 계좌 원클릭 잔고 업데이트
+  const handleQuickSyncKiwoomGroup = async (g: PortfolioGroup) => {
+    if (!g.kiwoomLinked || !g.kiwoomProfileId) {
+      setActiveGroupId(g.id);
+      setShowKiwoomSyncModal(true);
+      return;
+    }
+    setSyncingGroupId(g.id);
+    try {
+      const res = await fetch('/api/kiwoom/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          profileId: g.kiwoomProfileId,
+          market: g.market,
+          mode: 'replace',
+          targetGroupId: g.id
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || '키움증권 잔고 업데이트 실패');
+      }
+      setGroups(data.groups);
+      setActiveGroupId(data.activeGroupId);
+      onGroupChange?.(data.activeGroupId);
+      setSaveSuccess(true);
+      setTimeout(() => setSaveSuccess(false), 2500);
+    } catch (err: any) {
+      alert(err.message || '키움증권 잔고 업데이트 중 오류가 발생했습니다.');
+    } finally {
+      setSyncingGroupId(null);
+    }
+  };
+
   const handleRemoveItem = (code: string) => {
     const newItems = items.filter((item) => item.code !== code);
     updateActiveGroupItems(newItems);
@@ -829,6 +866,24 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                           />
                         </button>
                       )}
+                      {g.kiwoomLinked && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleQuickSyncKiwoomGroup(g);
+                          }}
+                          disabled={syncingGroupId === g.id}
+                          className={`px-1 py-2 opacity-75 hover:opacity-100 disabled:opacity-40 ${
+                            isActive ? 'text-white' : 'text-indigo-600 hover:text-indigo-800'
+                          }`}
+                          title="키움증권 잔고 바로 업데이트"
+                        >
+                          <RefreshCw
+                            className={`w-3 h-3 ${syncingGroupId === g.id ? 'animate-spin' : ''}`}
+                          />
+                        </button>
+                      )}
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
@@ -882,6 +937,14 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                   >
                     <Link2 className="w-3.5 h-3.5" />
                     나무증권 계좌 불러오기
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowKiwoomSyncModal(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 transition-all"
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                    키움증권 계좌 불러오기
                   </button>
                 </div>
               </div>
@@ -1162,6 +1225,30 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                   : '나무 계좌 연결'}
               </button>
             )}
+            {(activeGroup?.kiwoomLinked || activeGroup?.broker === '키움증권') && activeGroup && (
+                <button
+                  type="button"
+                  onClick={() => handleQuickSyncKiwoomGroup(activeGroup)}
+                  disabled={syncingGroupId === activeGroup.id}
+                  className="flex items-center gap-1.5 px-3.5 py-2 bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-semibold rounded-xl shadow-sm transition-all disabled:opacity-50"
+                  title={
+                    activeGroup.kiwoomProfileId
+                      ? '연결된 키움증권 계좌 잔고·예수금 즉시 업데이트'
+                      : '키움증권 계좌별 API 키를 연결하여 잔고 불러오기'
+                  }
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${
+                      syncingGroupId === activeGroup.id ? 'animate-spin' : ''
+                    }`}
+                  />
+                  {syncingGroupId === activeGroup.id
+                    ? '업데이트 중...'
+                    : activeGroup.kiwoomProfileId
+                    ? '잔고 업데이트'
+                    : '키움 계좌 연결'}
+                </button>
+              )}
             <button
               onClick={() => setShowSearch(!showSearch)}
               className="flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl shadow-sm transition-all"
@@ -1933,6 +2020,21 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
       <NhPlugSyncModal
         isOpen={showNhSyncModal}
         onClose={() => setShowNhSyncModal(false)}
+        existingGroups={groups}
+        currentGroupId={activeGroupId}
+        onSynced={(updatedGroups, nextActiveId) => {
+          setGroups(updatedGroups);
+          setActiveGroupId(nextActiveId);
+          setSelectedBrokerFilter('ALL');
+          setSelectedOwnerFilter('ALL');
+          onGroupChange?.(nextActiveId);
+        }}
+      />
+
+      {/* 키움증권(REST API) 계좌 불러오기 모달 */}
+      <KiwoomSyncModal
+        isOpen={showKiwoomSyncModal}
+        onClose={() => setShowKiwoomSyncModal(false)}
         existingGroups={groups}
         currentGroupId={activeGroupId}
         onSynced={(updatedGroups, nextActiveId) => {

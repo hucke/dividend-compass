@@ -1,0 +1,735 @@
+import axios from 'axios';
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
+import { searchStocks } from './scraper.js';
+
+dotenv.config();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const DATA_DIR = path.join(__dirname, 'data');
+const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
+const TOKEN_CACHE_FILE = path.join(DATA_DIR, 'kiwoom_token.json');
+
+const BASE_URLS = {
+  live: 'https://api.kiwoom.com',
+  mock: 'https://mockapi.kiwoom.com'
+};
+
+// 🔒 조회 전용(Read-Only) 화이트리스트: 계좌 잔고 및 예수금 조회 API만 허용, 주문/거래/이체 원천 차단
+const ALLOWED_READ_ONLY_PATHS = new Set([
+  '/api/dostk/acnt', // 국내주식 계좌
+  '/api/us/acnt'     // 미국주식 계좌
+]);
+const ALLOWED_READ_ONLY_API_IDS = new Set([
+  'kt00001',  // 국내주식 예수금상세현황요청
+  'kt00018',  // 국내주식 계좌평가잔고내역요청
+  'ust21070', // 미국주식 원장잔고확인
+  'ust21160', // 미국주식 예수금 상세
+  'ust21110'  // 해외주식 예수금
+]);
+
+const BLOCKED_TRADE_PATTERN =
+  /\/(ordr|order|ord|buy|sell|cxl|cancel|modify|amend|trade|trd|transfer|withdraw|deposit|loan|credit)/i;
+
+function readConfig() {
+  try {
+    if (fs.existsSync(CONFIG_FILE)) {
+      return JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf-8')) || {};
+    }
+  } catch (e) {
+    console.warn('KIWOOM config read error:', e.message);
+  }
+  return {};
+}
+
+function writeConfig(cfg) {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  cfg.updatedAt = new Date().toISOString();
+  fs.writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2), 'utf-8');
+}
+
+function maskKey(appKey) {
+  const k = String(appKey || '').trim();
+  if (!k) return '';
+  if (k.length <= 8) return `${k.slice(0, 2)}****`;
+  return `${k.slice(0, 4)}****${k.slice(-4)}`;
+}
+
+/**
+ * 저장된 키움 계좌별 App Key 프로필 목록 로드 (레거시 단일 키 및 .env 키 호환)
+ */
+function loadRawProfiles() {
+  const cfg = readConfig();
+  const profiles = [];
+
+  // 1. config.json의 멀티 프로필 목록
+  if (Array.isArray(cfg.kiwoomProfiles)) {
+    for (const p of cfg.kiwoomProfiles) {
+      if (p && p.id && p.appKey && p.appSecret) {
+        profiles.push({
+          id: String(p.id),
+          label: String(p.label || '키움 계좌').trim(),
+          appKey: String(p.appKey).trim(),
+          appSecret: String(p.appSecret).trim(),
+          env: p.env === 'mock' ? 'mock' : 'live',
+          source: 'config',
+          createdAt: p.createdAt || '',
+          updatedAt: p.updatedAt || ''
+        });
+      }
+    }
+  }
+
+  // 2. 레거시 단일 키(kiwoomAppKey)가 남아있다면 자동 포함
+  const legacyKey = (cfg.kiwoomAppKey || '').trim();
+  const legacySecret = (cfg.kiwoomAppSecret || '').trim();
+  if (legacyKey && legacySecret && !profiles.some((p) => p.appKey === legacyKey)) {
+    profiles.unshift({
+      id: 'kiwoom-legacy',
+      label: '키움 기본 계좌',
+      appKey: legacyKey,
+      appSecret: legacySecret,
+      env: cfg.kiwoomEnv === 'mock' ? 'mock' : 'live',
+      source: 'config',
+      createdAt: cfg.updatedAt || '',
+      updatedAt: cfg.updatedAt || ''
+    });
+  }
+
+  // 3. .env 환경변수 키가 있다면 별도 프로필로 포함
+  const envKey = (process.env.KIWOOM_APP_KEY || '').trim();
+  const envSecret = (process.env.KIWOOM_APP_SECRET || '').trim();
+  const envMode = (process.env.KIWOOM_ENV || '').trim().toLowerCase() === 'mock' ? 'mock' : 'live';
+  if (envKey && envSecret && !profiles.some((p) => p.appKey === envKey)) {
+    profiles.unshift({
+      id: 'kiwoom-env',
+      label: '키움 환경변수(.env)',
+      appKey: envKey,
+      appSecret: envSecret,
+      env: envMode,
+      source: 'env',
+      createdAt: '',
+      updatedAt: ''
+    });
+  }
+
+  return profiles;
+}
+
+/**
+ * 프론트엔드 노출용 프로필 목록 (Secret 제외, Key 마스킹)
+ */
+export function listKiwoomProfiles() {
+  return loadRawProfiles().map((p) => ({
+    id: p.id,
+    label: p.label,
+    env: p.env,
+    maskedKey: maskKey(p.appKey),
+    source: p.source
+  }));
+}
+
+export function getKiwoomCredentials(profileId) {
+  const profiles = loadRawProfiles();
+  if (profiles.length === 0) {
+    return { id: '', label: '', appKey: '', appSecret: '', env: 'live', source: 'config' };
+  }
+  if (profileId) {
+    const found = profiles.find((p) => p.id === String(profileId));
+    if (found) return found;
+  }
+  return profiles[0];
+}
+
+/**
+ * 계좌별 키움 App Key 프로필 추가 또는 수정
+ */
+export function saveKiwoomProfile({ id, label, appKey, appSecret, env = 'live' }) {
+  const cfg = readConfig();
+  let list = Array.isArray(cfg.kiwoomProfiles) ? [...cfg.kiwoomProfiles] : [];
+
+  // 레거시 단일 키가 있으면 kiwoomProfiles로 자연스럽게 마이그레이션
+  if (cfg.kiwoomAppKey && cfg.kiwoomAppSecret) {
+    if (!list.some((p) => p.appKey === cfg.kiwoomAppKey)) {
+      list.unshift({
+        id: 'kiwoom-legacy',
+        label: '키움 기본 계좌',
+        appKey: cfg.kiwoomAppKey.trim(),
+        appSecret: cfg.kiwoomAppSecret.trim(),
+        env: cfg.kiwoomEnv === 'mock' ? 'mock' : 'live',
+        createdAt: cfg.updatedAt || new Date().toISOString(),
+        updatedAt: cfg.updatedAt || new Date().toISOString()
+      });
+    }
+    delete cfg.kiwoomAppKey;
+    delete cfg.kiwoomAppSecret;
+    delete cfg.kiwoomEnv;
+  }
+
+  const cleanKey = (appKey || '').trim();
+  const cleanSecret = (appSecret || '').trim();
+  const cleanEnv = env === 'mock' ? 'mock' : 'live';
+  const now = new Date().toISOString();
+
+  let savedProfile;
+
+  if (id && list.some((p) => p.id === id)) {
+    list = list.map((p) => {
+      if (p.id !== id) return p;
+      const nextKey = cleanKey || p.appKey;
+      const nextSecret = cleanSecret || p.appSecret;
+      const oldScope = getScopeHash(p.appKey, BASE_URLS[p.env] || BASE_URLS.live);
+      clearKiwoomTokenCache(oldScope);
+      savedProfile = {
+        ...p,
+        label: (label || '').trim() || p.label || '키움 계좌',
+        appKey: nextKey,
+        appSecret: nextSecret,
+        env: cleanEnv,
+        updatedAt: now
+      };
+      return savedProfile;
+    });
+  } else {
+    if (!cleanKey || !cleanSecret) {
+      throw new Error('App Key와 Secret Key를 모두 입력하세요.');
+    }
+    const newId = `kiwoom-${Date.now()}`;
+    const defaultLabel = `키움 계좌 ${list.length + 1}`;
+    savedProfile = {
+      id: newId,
+      label: (label || '').trim() || defaultLabel,
+      appKey: cleanKey,
+      appSecret: cleanSecret,
+      env: cleanEnv,
+      createdAt: now,
+      updatedAt: now
+    };
+    list.push(savedProfile);
+  }
+
+  cfg.kiwoomProfiles = list;
+  writeConfig(cfg);
+
+  const newScope = getScopeHash(savedProfile.appKey, BASE_URLS[savedProfile.env] || BASE_URLS.live);
+  clearKiwoomTokenCache(newScope);
+
+  return {
+    profile: {
+      id: savedProfile.id,
+      label: savedProfile.label,
+      env: savedProfile.env,
+      maskedKey: maskKey(savedProfile.appKey),
+      source: 'config'
+    },
+    profiles: listKiwoomProfiles()
+  };
+}
+
+/**
+ * 특정 키움 프로필 삭제 (profileId 미지정 시 레거시 호환으로 전체 삭제)
+ */
+export function deleteKiwoomProfile(profileId) {
+  const cfg = readConfig();
+  let list = Array.isArray(cfg.kiwoomProfiles) ? [...cfg.kiwoomProfiles] : [];
+
+  if (!profileId) {
+    delete cfg.kiwoomAppKey;
+    delete cfg.kiwoomAppSecret;
+    delete cfg.kiwoomEnv;
+    cfg.kiwoomProfiles = [];
+    writeConfig(cfg);
+    clearKiwoomTokenCache();
+    return listKiwoomProfiles();
+  }
+
+  if (profileId === 'kiwoom-legacy') {
+    delete cfg.kiwoomAppKey;
+    delete cfg.kiwoomAppSecret;
+    delete cfg.kiwoomEnv;
+  }
+
+  const target = list.find((p) => p.id === profileId);
+  if (target) {
+    const scope = getScopeHash(target.appKey, BASE_URLS[target.env] || BASE_URLS.live);
+    clearKiwoomTokenCache(scope);
+  }
+
+  cfg.kiwoomProfiles = list.filter((p) => p.id !== profileId);
+  writeConfig(cfg);
+  return listKiwoomProfiles();
+}
+
+// 레거시 함수 별칭 유지
+export function saveKiwoomCredentials({ id, label, appKey, appSecret, env = 'live' }) {
+  return saveKiwoomProfile({ id, label, appKey, appSecret, env });
+}
+
+export function deleteKiwoomCredentials(profileId) {
+  return deleteKiwoomProfile(profileId);
+}
+
+function getScopeHash(appKey, baseUrl) {
+  return crypto.createHash('sha256').update(`${appKey}|${baseUrl}`).digest('hex').slice(0, 12);
+}
+
+function readAllTokenCache() {
+  try {
+    if (!fs.existsSync(TOKEN_CACHE_FILE)) return {};
+    const parsed = JSON.parse(fs.readFileSync(TOKEN_CACHE_FILE, 'utf-8'));
+    // 구버전 단일 토큰 파일 포맷 마이그레이션
+    if (parsed && typeof parsed.scope === 'string' && parsed.token) {
+      return { [parsed.scope]: { token: parsed.token, exp: parsed.exp } };
+    }
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function clearKiwoomTokenCache(scope) {
+  try {
+    if (!scope) {
+      if (fs.existsSync(TOKEN_CACHE_FILE)) {
+        fs.unlinkSync(TOKEN_CACHE_FILE);
+      }
+      return;
+    }
+    const all = readAllTokenCache();
+    if (all[scope]) {
+      delete all[scope];
+      if (!fs.existsSync(DATA_DIR)) {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+      }
+      fs.writeFileSync(TOKEN_CACHE_FILE, JSON.stringify(all, null, 2), 'utf-8');
+    }
+  } catch {}
+}
+
+function readTokenCache(scope) {
+  const all = readAllTokenCache();
+  const entry = all[scope];
+  if (entry && entry.token && entry.exp > Date.now() + 60_000) {
+    return entry.token;
+  }
+  return null;
+}
+
+/**
+ * 키움 expires_dt (YYYYMMDDHHmmss, KST) -> Epoch ms 변환
+ */
+function parseExpiresDt(expiresDt) {
+  const raw = String(expiresDt || '').trim();
+  if (/^\d{14}$/.test(raw)) {
+    const y = raw.slice(0, 4);
+    const m = raw.slice(4, 6);
+    const d = raw.slice(6, 8);
+    const hh = raw.slice(8, 10);
+    const mm = raw.slice(10, 12);
+    const ss = raw.slice(12, 14);
+    const parsed = Date.parse(`${y}-${m}-${d}T${hh}:${mm}:${ss}+09:00`);
+    if (!Number.isNaN(parsed)) {
+      return parsed;
+    }
+  }
+  return Date.now() + 23 * 60 * 60 * 1000;
+}
+
+function writeTokenCache(scope, token, expiresDt) {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const all = readAllTokenCache();
+    all[scope] = {
+      token,
+      exp: parseExpiresDt(expiresDt)
+    };
+    fs.writeFileSync(TOKEN_CACHE_FILE, JSON.stringify(all, null, 2), 'utf-8');
+  } catch {}
+}
+
+function parseKiwoomNum(val) {
+  const s = String(val ?? '')
+    .trim()
+    .replace(/,/g, '');
+  if (!s || s === '+' || s === '-') return 0;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * 키움 REST API OAuth2 토큰 발급 (계좌 프로필별 24시간 캐시 독립 관리)
+ */
+async function getKiwoomToken(profileId, force = false) {
+  const { id, appKey, appSecret, env } = getKiwoomCredentials(profileId);
+  if (!appKey || !appSecret) {
+    throw new Error('키움증권 REST API App Key와 Secret Key를 먼저 등록해주세요.');
+  }
+  const baseUrl = BASE_URLS[env] || BASE_URLS.live;
+  const scope = getScopeHash(appKey, baseUrl);
+
+  if (!force) {
+    const cached = readTokenCache(scope);
+    if (cached) return { token: cached, baseUrl, env, scope, profileId: id };
+  }
+
+  try {
+    const res = await axios.post(
+      `${baseUrl}/oauth2/token`,
+      {
+        grant_type: 'client_credentials',
+        appkey: appKey,
+        secretkey: appSecret
+      },
+      {
+        headers: {
+          'Content-Type': 'application/json;charset=UTF-8'
+        },
+        timeout: 10000
+      }
+    );
+
+    const data = res.data || {};
+    const token = data.token || data.access_token;
+    if (!token || (data.return_code !== undefined && Number(data.return_code) !== 0)) {
+      const msg =
+        data.return_msg ||
+        data.error_description ||
+        '토큰 발급 응답에 token이 없습니다. (App Key/Secret 및 등록 IP를 확인해주세요)';
+      throw new Error(`키움증권 토큰 발급 실패: ${msg}`);
+    }
+
+    writeTokenCache(scope, token, data.expires_dt);
+    return { token, baseUrl, env, scope, profileId: id };
+  } catch (err) {
+    if (err.message?.startsWith('키움증권 토큰 발급 실패')) {
+      throw err;
+    }
+    const msg =
+      err.response?.data?.return_msg ||
+      err.response?.data?.error_description ||
+      err.response?.data?.message ||
+      err.message;
+    throw new Error(`키움증권 토큰 발급 실패: ${msg}`);
+  }
+}
+
+/**
+ * 키움 REST API 공용 호출 (조회 전용 화이트리스트 가드 적용, 401/토큰 만료 시 해당 프로필만 1회 재발급)
+ */
+async function callKiwoom(
+  profileId,
+  apiPath,
+  apiId,
+  body = {},
+  { contYn = 'N', nextKey = '' } = {}
+) {
+  const normalizedPath = String(apiPath || '').trim();
+  const normalizedApiId = String(apiId || '').trim().toLowerCase();
+
+  if (
+    BLOCKED_TRADE_PATTERN.test(normalizedPath) ||
+    !ALLOWED_READ_ONLY_PATHS.has(normalizedPath) ||
+    !ALLOWED_READ_ONLY_API_IDS.has(normalizedApiId)
+  ) {
+    throw new Error(
+      `보안 제한: 조회 전용(Read-Only) 모드이므로 거래 및 미허용 API(${normalizedPath} / ${normalizedApiId})는 호출할 수 없습니다.`
+    );
+  }
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { token, baseUrl, scope } = await getKiwoomToken(profileId, attempt === 1);
+    try {
+      const res = await axios.post(`${baseUrl}${normalizedPath}`, body, {
+        headers: {
+          'Content-Type': 'application/json;charset=UTF-8',
+          authorization: `Bearer ${token}`,
+          'api-id': normalizedApiId,
+          'cont-yn': contYn || 'N',
+          'next-key': nextKey || ''
+        },
+        timeout: 10000
+      });
+
+      const data = res.data || {};
+      const returnCode = data.return_code !== undefined ? Number(data.return_code) : 0;
+      const returnMsg = String(data.return_msg || '');
+
+      if (returnCode !== 0) {
+        if (attempt === 0 && /토큰|token|인증/i.test(returnMsg)) {
+          clearKiwoomTokenCache(scope);
+          continue;
+        }
+        throw new Error(`키움증권 API 응답 오류 (${normalizedApiId}): ${returnMsg || returnCode}`);
+      }
+
+      return { data, headers: res.headers || {} };
+    } catch (err) {
+      if (err.message?.startsWith('키움증권 API 응답 오류')) {
+        throw err;
+      }
+      const status = err.response?.status;
+      const bodyText = JSON.stringify(err.response?.data || {});
+      if (attempt === 0 && (status === 401 || /토큰|token|unauthorized/i.test(bodyText))) {
+        clearKiwoomTokenCache(scope);
+        continue;
+      }
+      const msg =
+        err.response?.data?.return_msg ||
+        err.response?.data?.error_description ||
+        err.response?.data?.error ||
+        err.message;
+      throw new Error(`키움증권 API 호출 실패 (${normalizedApiId}): ${msg}`);
+    }
+  }
+}
+
+/**
+ * 국내주식 잔고 및 예수금 조회 (kt00018 계좌평가잔고내역요청 + kt00001 예수금상세현황요청)
+ */
+export async function fetchKiwoomKrBalance(profileId) {
+  let contYn = 'N';
+  let nextKey = '';
+  let rootData = {};
+  const allRows = [];
+
+  for (let page = 0; page < 10; page++) {
+    if (page > 0) {
+      await sleep(250);
+    }
+    const { data, headers } = await callKiwoom(
+      profileId,
+      '/api/dostk/acnt',
+      'kt00018',
+      {
+        qry_tp: '1',          // 1: 합산, 2: 개별
+        dmst_stex_tp: 'KRX'   // 국내거래소구분
+      },
+      { contYn, nextKey }
+    );
+
+    if (page === 0) {
+      rootData = data;
+    }
+
+    const pageRows = Array.isArray(data?.acnt_evlt_remn_indv_tot)
+      ? data.acnt_evlt_remn_indv_tot
+      : [];
+    allRows.push(...pageRows);
+
+    const resContYn = String(headers['cont-yn'] || headers['Cont-Yn'] || '').trim().toUpperCase();
+    const resNextKey = String(headers['next-key'] || headers['Next-Key'] || '').trim();
+    if (resContYn === 'Y' && resNextKey) {
+      contYn = 'Y';
+      nextKey = resNextKey;
+    } else {
+      break;
+    }
+  }
+
+  // 종목 코드 기준 중복 제거 및 정규화
+  const itemMap = new Map();
+  for (const row of allRows) {
+    const rawCode = String(row.stk_cd || '').trim().replace(/^[A-Za-z]/, '');
+    const qty = Math.round(Math.abs(parseKiwoomNum(row.rmnd_qty)));
+    if (!rawCode || qty <= 0) continue;
+
+    const purchasePrice = Math.abs(parseKiwoomNum(row.pur_pric)) || undefined;
+    const currentPrice = Math.abs(parseKiwoomNum(row.cur_prc));
+    const evalAmount = Math.abs(parseKiwoomNum(row.evlt_amt));
+    const returnRate = parseKiwoomNum(row.prft_rt);
+
+    itemMap.set(rawCode, {
+      code: rawCode,
+      name: String(row.stk_nm || rawCode).trim(),
+      quantity: qty,
+      purchasePrice,
+      currentPrice,
+      evalAmount,
+      returnRate,
+      includedInCalendar: true
+    });
+  }
+
+  const items = Array.from(itemMap.values());
+  const totalEval = Math.abs(parseKiwoomNum(rootData?.tot_evlt_amt));
+  const totalAsset = Math.abs(parseKiwoomNum(rootData?.prsm_dpst_aset_amt));
+
+  // 예수금 상세 현황 추가 조회 (kt00001) - 실패 시 추정예탁자산 기반 폴백
+  let deposit = Math.max(0, totalAsset - totalEval);
+  let d2Deposit = deposit;
+  try {
+    await sleep(250);
+    const { data: depositData } = await callKiwoom(profileId, '/api/dostk/acnt', 'kt00001', {
+      qry_tp: '3' // 3: 추정조회
+    });
+    const entr = parseKiwoomNum(depositData?.entr);
+    const d2Entra = parseKiwoomNum(depositData?.d2_entra);
+    if (d2Entra !== 0 || entr !== 0) {
+      deposit = entr;
+      d2Deposit = d2Entra || entr;
+    }
+  } catch (err) {
+    console.warn('KIWOOM kt00001 fallback:', err.message);
+  }
+
+  return {
+    market: 'KR',
+    summary: {
+      deposit,
+      d2Deposit,
+      totalAsset: totalAsset || totalEval + deposit,
+      totalEval
+    },
+    rspMsg: rootData?.return_msg || '',
+    items
+  };
+}
+
+/**
+ * 미국주식 잔고 및 외화(USD) 예수금 조회 (ust21070 미국주식 원장잔고확인 + ust21160/ust21110 예수금)
+ */
+export async function fetchKiwoomUsBalance(profileId) {
+  let contYn = 'N';
+  let nextKey = '';
+  let rootData = {};
+  const allRows = [];
+
+  for (let page = 0; page < 10; page++) {
+    if (page > 0) {
+      await sleep(250);
+    }
+    const { data, headers } = await callKiwoom(
+      profileId,
+      '/api/us/acnt',
+      'ust21070',
+      {},
+      { contYn, nextKey }
+    );
+
+    if (page === 0) {
+      rootData = data;
+    }
+
+    const pageRows = Array.isArray(data?.result_list)
+      ? data.result_list
+      : Object.values(data || {}).find((v) => Array.isArray(v)) || [];
+    allRows.push(...pageRows);
+
+    const resContYn = String(headers['cont-yn'] || headers['Cont-Yn'] || '').trim().toUpperCase();
+    const resNextKey = String(headers['next-key'] || headers['Next-Key'] || '').trim();
+    if (resContYn === 'Y' && resNextKey) {
+      contYn = 'Y';
+      nextKey = resNextKey;
+    } else {
+      break;
+    }
+  }
+
+  // 종목 티커 기준 중복 제거 및 정규화
+  const rawItemMap = new Map();
+  for (const row of allRows) {
+    const ticker = String(row.stk_cd || row.sym_cd || '').trim().toUpperCase();
+    const qty = Math.abs(parseKiwoomNum(row.poss_qty ?? row.rmnd_qty ?? row.hldg_qty));
+    if (!ticker || qty <= 0) continue;
+
+    const purchasePrice =
+      Math.abs(parseKiwoomNum(row.frgn_stk_book_uv ?? row.avg_pric ?? row.pur_pric)) || undefined;
+    const currentPrice = Math.abs(parseKiwoomNum(row.now_pric ?? row.cur_prc));
+    const evalAmount =
+      Math.abs(parseKiwoomNum(row.evlt_amt)) || (currentPrice > 0 ? qty * currentPrice : 0);
+    const returnRate = parseKiwoomNum(row.pl_rt ?? row.prft_rt);
+
+    rawItemMap.set(ticker, {
+      ticker,
+      name: String(row.stk_nm || ticker).trim(),
+      quantity: qty,
+      purchasePrice,
+      currentPrice,
+      evalAmount,
+      returnRate,
+      includedInCalendar: true
+    });
+  }
+
+  const rawItems = Array.from(rawItemMap.values());
+
+  // 앱 내부 네이버/야후 로이터 코드(예: SCHD.K, AAPL.O)로 매핑 시도
+  const resolvedItems = await Promise.all(
+    rawItems.map(async (item) => {
+      let mappedCode = item.ticker;
+      try {
+        const searchRes = await searchStocks(item.ticker, 'US');
+        const exact = searchRes.find(
+          (s) => (s.ticker || s.code.split('.')[0]).toUpperCase() === item.ticker
+        );
+        if (exact?.code) {
+          mappedCode = exact.code;
+        }
+      } catch {}
+      return {
+        code: mappedCode,
+        name: item.name,
+        quantity: item.quantity,
+        purchasePrice: item.purchasePrice,
+        currentPrice: item.currentPrice,
+        evalAmount: item.evalAmount,
+        returnRate: item.returnRate,
+        includedInCalendar: true
+      };
+    })
+  );
+
+  const totalEval =
+    Math.abs(parseKiwoomNum(rootData?.tot_evlt_amt)) ||
+    resolvedItems.reduce((sum, it) => sum + (Number(it.evalAmount) || 0), 0);
+
+  // USD 외화예수금 조회 (ust21160 우선, 실패 시 ust21110 폴백)
+  let deposit = 0;
+  try {
+    await sleep(250);
+    const { data: depData } = await callKiwoom(profileId, '/api/us/acnt', 'ust21160', {});
+    deposit = parseKiwoomNum(
+      depData?.d0_usd_fx_entr ??
+        depData?.d1_usd_fx_entr ??
+        depData?.usd_fx_entr ??
+        depData?.fx_entr
+    );
+  } catch (err) {
+    console.warn('KIWOOM ust21160 fallback:', err.message);
+    try {
+      await sleep(250);
+      const { data: depData2 } = await callKiwoom(profileId, '/api/us/acnt', 'ust21110', {});
+      deposit = parseKiwoomNum(
+        depData2?.d0_usd_fx_entr ??
+          depData2?.usd_fx_entr ??
+          depData2?.fx_entr ??
+          depData2?.entr
+      );
+    } catch (err2) {
+      console.warn('KIWOOM ust21110 fallback:', err2.message);
+    }
+  }
+
+  return {
+    market: 'US',
+    summary: {
+      deposit,
+      totalAsset: totalEval + deposit,
+      totalEval
+    },
+    rspMsg: rootData?.return_msg || '',
+    items: resolvedItems
+  };
+}

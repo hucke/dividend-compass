@@ -10,10 +10,16 @@ import {
   ArrowDown,
   Search,
   BarChart3,
+  Users,
 } from 'lucide-react';
-import { InvestmentOverviewResult, MarketType } from '../types';
+import { AccountType, InvestmentOverviewResult, MarketType } from '../types';
 import { formatMoney } from '../utils/format';
-import { getAccountTypeLabel, getAccountTypeBadgeClass } from '../utils/accounts';
+import {
+  getAccountTypeLabel,
+  getAccountTypeBadgeClass,
+  getFundOwnerKey,
+  getFundOwnerLabel,
+} from '../utils/accounts';
 
 interface InvestmentOverviewPageProps {
   onSelectStock: (code: string) => void;
@@ -51,7 +57,7 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
 
   const [marketFilter, setMarketFilter] = useState<MarketFilter>('ALL');
   const [brokerFilter, setBrokerFilter] = useState<string>('ALL');
-  const [ownerFilter, setOwnerFilter] = useState<string>('ALL');
+  const [selectedOwnerKey, setSelectedOwnerKey] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [sortConfig, setSortConfig] = useState<{
     key: SortKey;
@@ -68,6 +74,20 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
       }
       const json: InvestmentOverviewResult = await res.json();
       setData(json);
+      const keys = Array.from(
+        new Set(
+          (json.accountSummaries || []).map((a) => a.ownerKey).length > 0
+            ? (json.accountSummaries || []).map((a) => a.ownerKey)
+            : (json.holdings || []).flatMap((h) =>
+                h.accounts.map((acc) => getFundOwnerKey(acc.ownerType, acc.ownerLabel))
+              )
+        )
+      );
+      setSelectedOwnerKey((prev) => {
+        if (prev && (prev === 'ALL' || keys.includes(prev))) return prev;
+        if (keys.includes('SELF')) return 'SELF';
+        return keys[0] || 'ALL';
+      });
     } catch (err: any) {
       setError(err.message || '데이터 로딩 오류');
     } finally {
@@ -102,21 +122,238 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
     );
   };
 
+  const ownerTabs = useMemo(() => {
+    if (!data) return [];
+    const ownerOrder = (key: string) => {
+      if (key === 'SELF') return 0;
+      if (key === 'GROUP') return 1;
+      if (key === 'CHILD') return 2;
+      return 3;
+    };
+    const map = new Map<string, { ownerKey: string; ownerLabel: string; count: number }>();
+    if (data.accountSummaries && data.accountSummaries.length > 0) {
+      for (const acc of data.accountSummaries) {
+        if (!map.has(acc.ownerKey)) {
+          map.set(acc.ownerKey, {
+            ownerKey: acc.ownerKey,
+            ownerLabel: acc.ownerLabel,
+            count: 0,
+          });
+        }
+        map.get(acc.ownerKey)!.count += 1;
+      }
+    } else {
+      const seenGroups = new Set<string>();
+      for (const h of data.holdings) {
+        for (const acc of h.accounts) {
+          const oKey = getFundOwnerKey(acc.ownerType, acc.ownerLabel);
+          const oLabel = getFundOwnerLabel(acc.ownerType, acc.ownerLabel);
+          if (!map.has(oKey)) {
+            map.set(oKey, { ownerKey: oKey, ownerLabel: oLabel, count: 0 });
+          }
+          if (!seenGroups.has(acc.groupId)) {
+            seenGroups.add(acc.groupId);
+            map.get(oKey)!.count += 1;
+          }
+        }
+      }
+    }
+    return Array.from(map.values()).sort(
+      (a, b) => ownerOrder(a.ownerKey) - ownerOrder(b.ownerKey) || a.ownerLabel.localeCompare(b.ownerLabel, 'ko')
+    );
+  }, [data]);
+
+  const effectiveOwnerKey = useMemo(() => {
+    if (selectedOwnerKey === 'ALL') return 'ALL';
+    if (selectedOwnerKey && ownerTabs.some((t) => t.ownerKey === selectedOwnerKey)) {
+      return selectedOwnerKey;
+    }
+    if (ownerTabs.some((t) => t.ownerKey === 'SELF')) return 'SELF';
+    return ownerTabs[0]?.ownerKey || 'ALL';
+  }, [selectedOwnerKey, ownerTabs]);
+
+  const activeOwnerLabel = useMemo(() => {
+    if (effectiveOwnerKey === 'ALL') return '전체 통합';
+    return ownerTabs.find((t) => t.ownerKey === effectiveOwnerKey)?.ownerLabel || '나의 자금';
+  }, [effectiveOwnerKey, ownerTabs]);
+
+  // 선택된 자금 용도 기준으로 모든 투자 현황 지표/비중/보유종목 재계산
+  const scopedView = useMemo(() => {
+    if (!data) return null;
+    if (effectiveOwnerKey === 'ALL') {
+      return {
+        summary: data.summary,
+        brokerWeights: data.brokerWeights,
+        accountTypeWeights: data.accountTypeWeights,
+        holdings: data.holdings,
+      };
+    }
+
+    const filteredHoldingsRaw = [];
+    let totalInvestmentKrw = 0;
+    let krInvestmentKrw = 0;
+    let usInvestmentKrw = 0;
+    let totalHoldingRows = 0;
+
+    for (const h of data.holdings) {
+      const matchedAccounts = h.accounts.filter(
+        (acc) => getFundOwnerKey(acc.ownerType, acc.ownerLabel) === effectiveOwnerKey
+      );
+      if (matchedAccounts.length === 0) continue;
+
+      const qty = matchedAccounts.reduce((s, a) => s + a.quantity, 0);
+      const valKrw = matchedAccounts.reduce((s, a) => s + a.valueKrw, 0);
+      const valOriginal =
+        h.totalQuantity > 0
+          ? Number(((h.totalValueOriginal * qty) / h.totalQuantity).toFixed(h.market === 'US' ? 2 : 0))
+          : 0;
+      const annualDivKrw =
+        h.totalQuantity > 0 ? Math.round((h.annualDividendKrw * qty) / h.totalQuantity) : 0;
+
+      totalInvestmentKrw += valKrw;
+      totalHoldingRows += matchedAccounts.length;
+      if (h.market === 'US') {
+        usInvestmentKrw += valKrw;
+      } else {
+        krInvestmentKrw += valKrw;
+      }
+
+      filteredHoldingsRaw.push({
+        ...h,
+        totalQuantity: qty,
+        totalValueOriginal: valOriginal,
+        totalValueKrw: valKrw,
+        annualDividendKrw: annualDivKrw,
+        accounts: matchedAccounts,
+      });
+    }
+
+    const holdings = filteredHoldingsRaw
+      .map((h) => ({
+        ...h,
+        weight:
+          totalInvestmentKrw > 0
+            ? Number(((h.totalValueKrw / totalInvestmentKrw) * 100).toFixed(2))
+            : 0,
+      }))
+      .sort((a, b) => b.totalValueKrw - a.totalValueKrw);
+
+    const scopedAccounts = (data.accountSummaries || []).filter(
+      (a) => a.ownerKey === effectiveOwnerKey
+    );
+    const totalCashKrw = scopedAccounts.reduce((s, a) => s + (a.cashKrw || 0), 0);
+    const totalAccountCount =
+      scopedAccounts.length > 0
+        ? scopedAccounts.length
+        : new Set(holdings.flatMap((h) => h.accounts.map((a) => a.groupId))).size;
+
+    const brokerMap = new Map<
+      string,
+      { broker: string; accountCount: number; itemCount: number; totalInvestmentKrw: number }
+    >();
+    const accountTypeMap = new Map<
+      AccountType,
+      { accountType: AccountType; accountCount: number; totalInvestmentKrw: number }
+    >();
+
+    for (const acc of scopedAccounts) {
+      if (!brokerMap.has(acc.broker)) {
+        brokerMap.set(acc.broker, {
+          broker: acc.broker,
+          accountCount: 0,
+          itemCount: 0,
+          totalInvestmentKrw: 0,
+        });
+      }
+      const b = brokerMap.get(acc.broker)!;
+      b.accountCount += 1;
+      b.itemCount += acc.itemCount;
+      b.totalInvestmentKrw += acc.totalInvestmentKrw;
+
+      if (!accountTypeMap.has(acc.accountType)) {
+        accountTypeMap.set(acc.accountType, {
+          accountType: acc.accountType,
+          accountCount: 0,
+          totalInvestmentKrw: 0,
+        });
+      }
+      const at = accountTypeMap.get(acc.accountType)!;
+      at.accountCount += 1;
+      at.totalInvestmentKrw += acc.totalInvestmentKrw;
+    }
+
+    const brokerWeights = Array.from(brokerMap.values())
+      .map((b) => ({
+        ...b,
+        weight:
+          totalInvestmentKrw > 0
+            ? Number(((b.totalInvestmentKrw / totalInvestmentKrw) * 100).toFixed(2))
+            : 0,
+      }))
+      .sort((a, b) => b.totalInvestmentKrw - a.totalInvestmentKrw);
+
+    const accountTypeWeights = Array.from(accountTypeMap.values())
+      .map((at) => ({
+        ...at,
+        weight:
+          totalInvestmentKrw > 0
+            ? Number(((at.totalInvestmentKrw / totalInvestmentKrw) * 100).toFixed(2))
+            : 0,
+      }))
+      .sort((a, b) => b.totalInvestmentKrw - a.totalInvestmentKrw);
+
+    const krStockCount = holdings.filter((h) => h.market === 'KR').length;
+    const usStockCount = holdings.filter((h) => h.market === 'US').length;
+    const etfCount = holdings.filter((h) => h.isEtf).length;
+    const stockCount = holdings.length - etfCount;
+    const sumTop = (n: number) =>
+      Number(
+        holdings
+          .slice(0, n)
+          .reduce((acc, h) => acc + h.weight, 0)
+          .toFixed(2)
+      );
+
+    return {
+      summary: {
+        totalInvestmentKrw,
+        totalCashKrw,
+        krInvestmentKrw,
+        usInvestmentKrw,
+        krWeight:
+          totalInvestmentKrw > 0
+            ? Number(((krInvestmentKrw / totalInvestmentKrw) * 100).toFixed(1))
+            : 0,
+        usWeight:
+          totalInvestmentKrw > 0
+            ? Number(((usInvestmentKrw / totalInvestmentKrw) * 100).toFixed(1))
+            : 0,
+        totalAccountCount,
+        uniqueStockCount: holdings.length,
+        totalHoldingRows,
+        krStockCount,
+        usStockCount,
+        etfCount,
+        stockCount,
+        top1Weight: sumTop(1),
+        top3Weight: sumTop(3),
+        top5Weight: sumTop(5),
+      },
+      brokerWeights,
+      accountTypeWeights,
+      holdings,
+    };
+  }, [data, effectiveOwnerKey]);
+
   const filteredAndSortedHoldings = useMemo(() => {
-    if (!data?.holdings) return [];
+    if (!scopedView?.holdings) return [];
     const q = searchQuery.trim().toLowerCase();
 
-    const filtered = data.holdings.filter((h) => {
+    const filtered = scopedView.holdings.filter((h) => {
       if (marketFilter !== 'ALL' && h.market !== marketFilter) return false;
       if (
         brokerFilter !== 'ALL' &&
         !h.accounts.some((acc) => acc.broker === brokerFilter)
-      ) {
-        return false;
-      }
-      if (
-        ownerFilter !== 'ALL' &&
-        !h.accounts.some((acc) => (acc.ownerLabel || '나의 자금') === ownerFilter)
       ) {
         return false;
       }
@@ -143,7 +380,7 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
       }
       return ((a[sortConfig.key] as number) - (b[sortConfig.key] as number)) * dir;
     });
-  }, [data, marketFilter, brokerFilter, ownerFilter, searchQuery, sortConfig]);
+  }, [scopedView, marketFilter, brokerFilter, searchQuery, sortConfig]);
 
   if (loading && !data) {
     return (
@@ -170,10 +407,15 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
     );
   }
 
-  if (!data) return null;
+  if (!data || !scopedView) return null;
 
-  const { summary } = data;
-  const top10 = data.holdings.slice(0, 10);
+  const {
+    summary,
+    brokerWeights,
+    accountTypeWeights,
+    holdings: scopedHoldings,
+  } = scopedView;
+  const top10 = scopedHoldings.slice(0, 10);
   const othersWeight = Math.max(
     0,
     Number((100 - top10.reduce((acc, h) => acc + h.weight, 0)).toFixed(2))
@@ -207,11 +449,78 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
           </button>
         </div>
 
+        {/* 자금 용도별 분리 탭 바 */}
+        {ownerTabs.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-4 pb-5 mb-5 border-t border-b border-slate-100">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold text-slate-500 flex items-center gap-1 mr-1">
+                <Users className="w-3.5 h-3.5" />
+                자금 용도
+              </span>
+              {ownerTabs.map((tab) => {
+                const isSelected = effectiveOwnerKey === tab.ownerKey;
+                return (
+                  <button
+                    key={tab.ownerKey}
+                    type="button"
+                    onClick={() => {
+                      setSelectedOwnerKey(tab.ownerKey);
+                      setBrokerFilter('ALL');
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold border transition-all ${
+                      isSelected
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                        : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300 hover:text-emerald-700'
+                    }`}
+                  >
+                    <span>{tab.ownerLabel}</span>
+                    <span
+                      className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                        isSelected ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
+                      }`}
+                    >
+                      {tab.count}계좌
+                    </span>
+                  </button>
+                );
+              })}
+              {ownerTabs.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedOwnerKey('ALL');
+                    setBrokerFilter('ALL');
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all ${
+                    effectiveOwnerKey === 'ALL'
+                      ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
+                      : 'bg-slate-50 text-slate-500 border-slate-200 hover:text-slate-800'
+                  }`}
+                >
+                  <span>전체 통합</span>
+                  <span
+                    className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                      effectiveOwnerKey === 'ALL'
+                        ? 'bg-white/20 text-white'
+                        : 'bg-slate-200/70 text-slate-500'
+                    }`}
+                  >
+                    {data.summary.totalAccountCount}계좌
+                  </span>
+                </button>
+              )}
+            </div>
+            <span className="text-[11px] text-slate-400">
+              현재 <strong className="text-slate-700">{activeOwnerLabel}</strong> 기준으로 집계 중
+            </span>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {/* 총 평가금액 */}
           <div className="bg-slate-50 rounded-xl p-4 border border-slate-200/80">
             <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-1">
-              <span>총 투자 평가금</span>
+              <span>{activeOwnerLabel} 투자 평가금</span>
               <Wallet className="w-4 h-4 text-emerald-600" />
             </div>
             <div className="text-2xl font-extrabold text-slate-900">
@@ -337,7 +646,7 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
               ))}
               {othersWeight > 0 && (
                 <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-                  <span>기타 {Math.max(0, data.holdings.length - 10)}개 종목 합계</span>
+                  <span>기타 {Math.max(0, scopedHoldings.length - 10)}개 종목 합계</span>
                   <span className="font-semibold">{othersWeight.toFixed(1)}%</span>
                 </div>
               )}
@@ -353,10 +662,10 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
                 <Building2 className="w-4 h-4 text-slate-600" />
                 증권사별 투자 비중
               </h2>
-              <span className="text-xs text-slate-400">{data.brokerWeights.length}개 증권사</span>
+              <span className="text-xs text-slate-400">{brokerWeights.length}개 증권사</span>
             </div>
             <div className="space-y-2.5">
-              {data.brokerWeights.map((b) => (
+              {brokerWeights.map((b) => (
                 <div key={b.broker} className="space-y-1">
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-semibold text-slate-800">
@@ -385,7 +694,7 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
               <h3 className="text-sm font-bold text-slate-900">계좌 유형별 투자 비중</h3>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {data.accountTypeWeights.map((at) => (
+              {accountTypeWeights.map((at) => (
                 <div
                   key={at.accountType}
                   className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-between"
@@ -460,29 +769,9 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
               className="px-2.5 py-1.5 text-xs font-semibold border border-slate-200 rounded-lg bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500"
             >
               <option value="ALL">전체 증권사</option>
-              {data.brokerWeights.map((b) => (
+              {brokerWeights.map((b) => (
                 <option key={b.broker} value={b.broker}>
                   {b.broker}
-                </option>
-              ))}
-            </select>
-
-            {/* 자금 용도 필터 */}
-            <select
-              value={ownerFilter}
-              onChange={(e) => setOwnerFilter(e.target.value)}
-              className="px-2.5 py-1.5 text-xs font-semibold border border-slate-200 rounded-lg bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-            >
-              <option value="ALL">전체 용도</option>
-              {Array.from(
-                new Set(
-                  data.holdings.flatMap((h) =>
-                    h.accounts.map((acc) => acc.ownerLabel || '나의 자금')
-                  )
-                )
-              ).map((oLabel) => (
-                <option key={oLabel} value={oLabel}>
-                  {oLabel}
                 </option>
               ))}
             </select>

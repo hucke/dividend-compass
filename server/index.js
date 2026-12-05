@@ -788,6 +788,7 @@ app.get('/api/portfolio/investment-overview', async (req, res) => {
     const holdingsMap = new Map();
     const brokerMap = new Map();
     const accountTypeMap = new Map();
+    const accountSummaries = [];
     let totalInvestmentKrw = 0;
     let totalCashKrw = 0;
     let krInvestmentKrw = 0;
@@ -798,7 +799,16 @@ app.get('/api/portfolio/investment-overview', async (req, res) => {
       const groupBroker = g.broker || '미지정';
       const groupAccountType = g.accountType || 'GENERAL';
       const groupMarket = g.market || 'KR';
-      totalCashKrw += Math.round(Number(g.cashBalance || 0) * (groupMarket === 'US' ? exchangeRate : 1));
+      const groupOwnerType = g.ownerType || 'SELF';
+      const groupOwnerLabel = getOwnerLabel(groupOwnerType, g.ownerLabel);
+      const groupOwnerKey = groupOwnerType === 'OTHER' ? `OTHER:${groupOwnerLabel}` : groupOwnerType;
+      const groupCashKrw = Math.round(
+        Number(g.cashBalance || 0) * (groupMarket === 'US' ? exchangeRate : 1)
+      );
+      let groupInvestmentKrw = 0;
+      let groupItemCount = 0;
+
+      totalCashKrw += groupCashKrw;
 
       if (!brokerMap.has(groupBroker)) {
         brokerMap.set(groupBroker, {
@@ -841,6 +851,8 @@ app.get('/api/portfolio/investment-overview', async (req, res) => {
         const divKrw = Math.round(rawDps * qty * mult);
 
         totalInvestmentKrw += valKrw;
+        groupInvestmentKrw += valKrw;
+        groupItemCount += 1;
         bEntry.totalInvestmentKrw += valKrw;
         atEntry.totalInvestmentKrw += valKrw;
         if (stockMarket === 'US') {
@@ -879,12 +891,26 @@ app.get('/api/portfolio/investment-overview', async (req, res) => {
           broker: groupBroker,
           accountName: g.name,
           accountType: groupAccountType,
-          ownerType: g.ownerType || 'SELF',
-          ownerLabel: getOwnerLabel(g.ownerType || 'SELF', g.ownerLabel),
+          ownerType: groupOwnerType,
+          ownerLabel: groupOwnerLabel,
           quantity: qty,
           valueKrw: valKrw
         });
       }
+
+      accountSummaries.push({
+        groupId: g.id,
+        name: g.name,
+        broker: groupBroker,
+        accountType: groupAccountType,
+        ownerKey: groupOwnerKey,
+        ownerType: groupOwnerType,
+        ownerLabel: groupOwnerLabel,
+        market: groupMarket,
+        cashKrw: groupCashKrw,
+        totalInvestmentKrw: groupInvestmentKrw,
+        itemCount: groupItemCount
+      });
     }
 
     const holdings = Array.from(holdingsMap.values())
@@ -959,6 +985,7 @@ app.get('/api/portfolio/investment-overview', async (req, res) => {
       },
       brokerWeights,
       accountTypeWeights,
+      accountSummaries,
       holdings
     });
   } catch (err) {

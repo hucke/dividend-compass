@@ -393,5 +393,18 @@ export interface InvestmentOverviewResult {
     totalInvestmentKrw: number;
     weight: number;
   }[];
+  accountSummaries?: {
+    groupId: string;
+    name: string;
+    broker: string;
+    accountType: AccountType;
+    ownerKey: string;
+    ownerType: FundOwnerType;
+    ownerLabel: string;
+    market: MarketType;
+    cashKrw: number;
+    totalInvestmentKrw: number;
+    itemCount: number;
+  }[];
   holdings: InvestmentOverviewHolding[];
 }

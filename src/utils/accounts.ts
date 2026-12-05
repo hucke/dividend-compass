@@ -52,6 +52,14 @@ export function getFundOwnerLabel(ownerType?: FundOwnerType, ownerLabel?: string
   return found ? found.label : '나의 자금';
 }
 
+export function getFundOwnerKey(ownerType?: FundOwnerType, ownerLabel?: string): string {
+  const type = ownerType || 'SELF';
+  if (type === 'OTHER') {
+    return `OTHER:${getFundOwnerLabel(type, ownerLabel)}`;
+  }
+  return type;
+}
+
 export function getFundOwnerBadgeClass(ownerType?: FundOwnerType): string {
   switch (ownerType) {
     case 'GROUP':

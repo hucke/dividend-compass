@@ -26,6 +26,7 @@ import {
   getAccountTypeLabel,
   getAccountTypeBadgeClass,
   getFundOwnerLabel,
+  getFundOwnerKey,
   getFundOwnerBadgeClass,
   normalizeBrokerName
 } from '../utils/accounts';
@@ -53,6 +54,7 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
   const [data, setData] = useState<PortfolioOverviewResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [selectedYear, setSelectedYear] = useState<string>('');
+  const [selectedOwnerKey, setSelectedOwnerKey] = useState<string>('');
   const [includedGroupIds, setIncludedGroupIds] = useState<string[] | null>(null);
 
   const fetchOverview = async () => {
@@ -66,7 +68,15 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
         setIncludedGroupIds((prev) => {
           if (prev === null) return allIds;
           const validPrev = prev.filter((id) => allIds.includes(id));
-          return validPrev;
+          return validPrev.length > 0 ? validPrev : allIds;
+        });
+        const ownerKeys: string[] = Array.from(
+          new Set(json.groups.map((g: any) => getFundOwnerKey(g.ownerType, g.ownerLabel)))
+        );
+        setSelectedOwnerKey((prev) => {
+          if (prev && (prev === 'ALL' || ownerKeys.includes(prev))) return prev;
+          if (ownerKeys.includes('SELF')) return 'SELF';
+          return ownerKeys[0] || 'ALL';
         });
       }
       if (json.availableYears && json.availableYears.length > 0) {
@@ -100,14 +110,118 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
 
   if (!data) return null;
 
-  const krInvRatio =
-    data.totalInvestmentKrw > 0
-      ? (data.breakdown.krInvestmentKrw / data.totalInvestmentKrw) * 100
-      : 0;
-  const usInvRatio = 100 - krInvRatio;
+  // 자금 용도 탭 목록 (나의 자금 -> 모임 자금 -> 자녀 자금 -> 기타 순)
+  const ownerOrder = (key: string) => {
+    if (key === 'SELF') return 0;
+    if (key === 'GROUP') return 1;
+    if (key === 'CHILD') return 2;
+    return 3;
+  };
+  const ownerTabMap = new Map<
+    string,
+    { ownerKey: string; ownerType: any; ownerLabel: string; count: number }
+  >();
+  for (const g of data.groups) {
+    const oKey = getFundOwnerKey(g.ownerType, g.ownerLabel);
+    const oLabel = getFundOwnerLabel(g.ownerType, g.ownerLabel);
+    if (!ownerTabMap.has(oKey)) {
+      ownerTabMap.set(oKey, {
+        ownerKey: oKey,
+        ownerType: g.ownerType || 'SELF',
+        ownerLabel: oLabel,
+        count: 0,
+      });
+    }
+    ownerTabMap.get(oKey)!.count += 1;
+  }
+  const ownerTabs = Array.from(ownerTabMap.values()).sort(
+    (a, b) => ownerOrder(a.ownerKey) - ownerOrder(b.ownerKey) || a.ownerLabel.localeCompare(b.ownerLabel, 'ko')
+  );
 
+  const effectiveOwnerKey =
+    selectedOwnerKey && (selectedOwnerKey === 'ALL' || ownerTabMap.has(selectedOwnerKey))
+      ? selectedOwnerKey
+      : ownerTabs.some((t) => t.ownerKey === 'SELF')
+      ? 'SELF'
+      : ownerTabs[0]?.ownerKey || 'ALL';
+
+  const activeOwnerLabel =
+    effectiveOwnerKey === 'ALL'
+      ? '전체 통합'
+      : ownerTabMap.get(effectiveOwnerKey)?.ownerLabel || '나의 자금';
+
+  const scopedGroups =
+    effectiveOwnerKey === 'ALL'
+      ? data.groups
+      : data.groups.filter((g) => getFundOwnerKey(g.ownerType, g.ownerLabel) === effectiveOwnerKey);
+
+  const scopedInvestmentKrw = scopedGroups.reduce((s, g) => s + (g.totalInvestmentKrw || 0), 0);
+  const scopedCashKrw = scopedGroups.reduce((s, g) => s + (g.cashKrw || 0), 0);
+  const scopedAnnualDividendKrw = scopedGroups.reduce(
+    (s, g) => s + (g.totalAnnualDividendKrw || 0),
+    0
+  );
+  const scopedOverallYield =
+    scopedInvestmentKrw > 0
+      ? Number(((scopedAnnualDividendKrw / scopedInvestmentKrw) * 100).toFixed(2))
+      : 0;
+  const scopedKrInvKrw = scopedGroups
+    .filter((g) => g.market !== 'US')
+    .reduce((s, g) => s + (g.totalInvestmentKrw || 0), 0);
+  const scopedKrDivKrw = scopedGroups
+    .filter((g) => g.market !== 'US')
+    .reduce((s, g) => s + (g.totalAnnualDividendKrw || 0), 0);
+  const scopedUsDivKrw = scopedGroups
+    .filter((g) => g.market === 'US')
+    .reduce((s, g) => s + (g.totalAnnualDividendKrw || 0), 0);
+
+  const krInvRatio =
+    scopedInvestmentKrw > 0 ? (scopedKrInvKrw / scopedInvestmentKrw) * 100 : 0;
+  const usInvRatio = scopedInvestmentKrw > 0 ? 100 - krInvRatio : 0;
+
+  // 선택된 자금 용도 기준 증권사별 요약
+  const scopedBrokerMap = new Map<
+    string,
+    {
+      broker: string;
+      accountCount: number;
+      itemCount: number;
+      totalInvestmentKrw: number;
+      totalAnnualDividendKrw: number;
+      portfolioYield: number;
+    }
+  >();
+  for (const g of scopedGroups) {
+    const bKey = g.broker || '미지정';
+    if (!scopedBrokerMap.has(bKey)) {
+      scopedBrokerMap.set(bKey, {
+        broker: bKey,
+        accountCount: 0,
+        itemCount: 0,
+        totalInvestmentKrw: 0,
+        totalAnnualDividendKrw: 0,
+        portfolioYield: 0,
+      });
+    }
+    const entry = scopedBrokerMap.get(bKey)!;
+    entry.accountCount += 1;
+    entry.itemCount += g.itemCount;
+    entry.totalInvestmentKrw += g.totalInvestmentKrw;
+    entry.totalAnnualDividendKrw += g.totalAnnualDividendKrw;
+  }
+  const scopedBrokerSummaries = Array.from(scopedBrokerMap.values()).map((b) => ({
+    ...b,
+    portfolioYield:
+      b.totalInvestmentKrw > 0
+        ? Number(((b.totalAnnualDividendKrw / b.totalInvestmentKrw) * 100).toFixed(2))
+        : 0,
+  }));
+
+  const scopedGroupIdSet = new Set(scopedGroups.map((g) => g.id));
   const activeGroupIdSet = new Set(
-    includedGroupIds !== null ? includedGroupIds : data.groups.map((g) => g.id)
+    (includedGroupIds !== null ? includedGroupIds : scopedGroups.map((g) => g.id)).filter((id) =>
+      scopedGroupIdSet.has(id)
+    )
   );
 
   const rawChartData =
@@ -117,7 +231,7 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
 
   const chartData = rawChartData.map((row) => {
     let filteredSum = 0;
-    for (const g of data.groups) {
+    for (const g of scopedGroups) {
       if (activeGroupIdSet.has(g.id)) {
         filteredSum += Number(row[g.id]) || 0;
       }
@@ -130,9 +244,20 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
 
   const selectedYearTotal = chartData.reduce((acc, cur) => acc + (cur.dividend || 0), 0);
 
+  const handleSelectOwnerTab = (oKey: string) => {
+    setSelectedOwnerKey(oKey);
+    const nextGroups =
+      oKey === 'ALL'
+        ? data.groups
+        : data.groups.filter((g) => getFundOwnerKey(g.ownerType, g.ownerLabel) === oKey);
+    setIncludedGroupIds(nextGroups.map((g) => g.id));
+  };
+
   const handleToggleCalendarGroup = (groupId: string) => {
     setIncludedGroupIds((prev) => {
-      const base = prev !== null ? prev : data.groups.map((g) => g.id);
+      const base = (prev !== null ? prev : scopedGroups.map((g) => g.id)).filter((id) =>
+        scopedGroupIdSet.has(id)
+      );
       return base.includes(groupId)
         ? base.filter((id) => id !== groupId)
         : [...base, groupId];
@@ -195,19 +320,80 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
           </div>
         </div>
 
+        {/* 자금 용도별 분리 탭 바 */}
+        {ownerTabs.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-4 pb-5 border-t border-slate-100">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold text-slate-500 flex items-center gap-1 mr-1">
+                <Users className="w-3.5 h-3.5" />
+                자금 용도
+              </span>
+              {ownerTabs.map((tab) => {
+                const isSelected = effectiveOwnerKey === tab.ownerKey;
+                return (
+                  <button
+                    key={tab.ownerKey}
+                    type="button"
+                    onClick={() => handleSelectOwnerTab(tab.ownerKey)}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold border transition-all ${
+                      isSelected
+                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                        : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-300 hover:text-indigo-700'
+                    }`}
+                  >
+                    <span>{tab.ownerLabel}</span>
+                    <span
+                      className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                        isSelected ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
+                      }`}
+                    >
+                      {tab.count}계좌
+                    </span>
+                  </button>
+                );
+              })}
+              {ownerTabs.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => handleSelectOwnerTab('ALL')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all ${
+                    effectiveOwnerKey === 'ALL'
+                      ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
+                      : 'bg-slate-50 text-slate-500 border-slate-200 hover:text-slate-800'
+                  }`}
+                >
+                  <span>전체 통합</span>
+                  <span
+                    className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                      effectiveOwnerKey === 'ALL'
+                        ? 'bg-white/20 text-white'
+                        : 'bg-slate-200/70 text-slate-500'
+                    }`}
+                  >
+                    {data.groups.length}계좌
+                  </span>
+                </button>
+              )}
+            </div>
+            <span className="text-[11px] text-slate-400">
+              현재 <strong className="text-slate-700">{activeOwnerLabel}</strong> 기준으로 집계 중
+            </span>
+          </div>
+        )}
+
         {/* 통합 요약 카드 3종 */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 border-t border-slate-100 pt-6">
           <div className="bg-slate-50 rounded-xl p-4 border border-slate-200/80">
             <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-1">
-              <span>전체 통합 투자 평가금</span>
+              <span>{activeOwnerLabel} 투자 평가금</span>
               <Coins className="w-4 h-4 text-slate-400" />
             </div>
             <div className="text-2xl font-extrabold text-slate-900">
-              {formatMoney(data.totalInvestmentKrw, 'KRW')}
+              {formatMoney(scopedInvestmentKrw, 'KRW')}
             </div>
-            {(data.totalCashKrw || 0) > 0 && (
+            {scopedCashKrw > 0 && (
               <div className="text-[11px] font-semibold text-slate-600 mt-1">
-                보유 예수금 (원화 환산): {formatMoney(data.totalCashKrw || 0, 'KRW')}
+                보유 예수금 (원화 환산): {formatMoney(scopedCashKrw, 'KRW')}
               </div>
             )}
             <div className="mt-2 space-y-1">
@@ -227,37 +413,37 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
           <div className="bg-gradient-to-br from-indigo-50 to-purple-50/60 rounded-xl p-4 border border-indigo-200">
             <div className="flex items-center justify-between text-indigo-800 text-xs font-semibold mb-1">
               <span>
-                연간 통합 배당금 ({afterTax ? '세후 실수령' : '세전'})
+                연간 예상 배당금 ({afterTax ? '세후 실수령' : '세전'})
               </span>
               <TrendingUp className="w-4 h-4 text-indigo-600" />
             </div>
             <div className="text-2xl font-extrabold text-indigo-700">
-              {formatMoney(data.totalAnnualDividendKrw, 'KRW')}
+              {formatMoney(scopedAnnualDividendKrw, 'KRW')}
             </div>
             <div className="text-[11px] text-indigo-600 mt-1 font-medium">
-              월평균 약 {formatMoney(data.totalAnnualDividendKrw / 12, 'KRW')} · 🇰🇷{' '}
-              {formatMoney(data.breakdown.krDividendKrw, 'KRW')} / 🇺🇸{' '}
-              {formatMoney(data.breakdown.usDividendKrw, 'KRW')}
+              월평균 약 {formatMoney(scopedAnnualDividendKrw / 12, 'KRW')} · 🇰🇷{' '}
+              {formatMoney(scopedKrDivKrw, 'KRW')} / 🇺🇸{' '}
+              {formatMoney(scopedUsDivKrw, 'KRW')}
             </div>
           </div>
 
           <div className="bg-slate-50 rounded-xl p-4 border border-slate-200/80">
             <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-1">
-              <span>통합 배당수익률 ({afterTax ? '세후' : '세전'})</span>
+              <span>{activeOwnerLabel} 배당수익률 ({afterTax ? '세후' : '세전'})</span>
               <Percent className="w-4 h-4 text-amber-500" />
             </div>
             <div className="text-2xl font-extrabold text-slate-900">
-              {data.overallYield.toFixed(2)}%
+              {scopedOverallYield.toFixed(2)}%
             </div>
             <div className="text-[11px] text-slate-400 mt-1">
-              국내·미국 가중 평균 배당률
+              {scopedGroups.length}개 계좌 가중 평균 배당률
             </div>
           </div>
         </div>
       </div>
 
       {/* 1-1. 내 명의 금융소득종합과세(연 2,000만원) 모니터링 + 자금 용도별 요약 */}
-      {data.taxLimitSummary && (() => {
+      {data.taxLimitSummary && effectiveOwnerKey !== 'CHILD' && (() => {
         const tls = data.taxLimitSummary;
         const pct = Math.min(100, tls.usagePercent);
         const isWarn = !tls.isExceeded && tls.usagePercent >= 80;
@@ -373,10 +559,18 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
                   </span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  {data.ownerSummaries.map((o) => (
-                    <div
+                  {data.ownerSummaries.map((o) => {
+                    const isSelected = effectiveOwnerKey === o.ownerKey;
+                    return (
+                    <button
                       key={o.ownerKey}
-                      className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-1.5"
+                      type="button"
+                      onClick={() => handleSelectOwnerTab(o.ownerKey)}
+                      className={`text-left rounded-xl border p-3.5 space-y-1.5 transition-all ${
+                        isSelected
+                          ? 'border-indigo-400 bg-indigo-50/60 ring-2 ring-indigo-200'
+                          : 'border-slate-200 bg-slate-50/70 hover:border-indigo-300 hover:bg-white'
+                      }`}
                     >
                       <div className="flex items-center justify-between">
                         <span
@@ -402,8 +596,9 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
                           {formatMoney(o.totalAnnualDividendKrw, 'KRW')}
                         </span>
                       </div>
-                    </div>
-                  ))}
+                    </button>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -414,7 +609,9 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
       {/* 2. 포트폴리오 그룹별 요약 테이블 */}
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
         <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
-          <h2 className="font-bold text-slate-900 text-base">그룹별 포트폴리오 요약</h2>
+          <h2 className="font-bold text-slate-900 text-base">
+            {activeOwnerLabel} 계좌별 포트폴리오 요약 ({scopedGroups.length}개)
+          </h2>
           <span className="text-xs text-slate-400">그룹 클릭 시 상세 편집 화면으로 이동</span>
         </div>
         <div className="overflow-x-auto">
@@ -434,7 +631,7 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-slate-700">
-              {[...data.groups]
+              {[...scopedGroups]
                 .map((g, origIdx) => ({ ...g, origIdx }))
                 .sort((a, b) => {
                   const brokerA = normalizeBrokerName(a.broker);
@@ -536,14 +733,16 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
       </div>
 
       {/* 2-1. 증권사별 합산 요약 */}
-      {data.brokerSummaries && data.brokerSummaries.length > 0 && (
+      {scopedBrokerSummaries.length > 0 && (
         <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
           <div className="flex items-center justify-between mb-4">
-            <h3 className="text-base font-bold text-slate-900">증권사별 자산 · 배당 요약</h3>
+            <h3 className="text-base font-bold text-slate-900">
+              증권사별 자산 · 배당 요약 ({activeOwnerLabel})
+            </h3>
             <span className="text-xs text-slate-500">원화 환산 합산 기준</span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {data.brokerSummaries.map((b) => (
+            {scopedBrokerSummaries.map((b) => (
               <div
                 key={b.broker}
                 className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 flex flex-col justify-between gap-2"
@@ -622,30 +821,12 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
         <div className="mb-4 bg-slate-50 p-3.5 rounded-xl border border-slate-100 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-slate-600 text-xs font-semibold">
-              캘린더 포함 계좌 선택 ({activeGroupIdSet.size} / {data.groups.length}개)
+              캘린더 포함 계좌 선택 ({activeGroupIdSet.size} / {scopedGroups.length}개)
             </span>
             <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
-              {Array.from(
-                new Set(data.groups.map((g) => getFundOwnerLabel(g.ownerType, g.ownerLabel)))
-              ).map((oLabel) => (
-                <button
-                  key={oLabel}
-                  type="button"
-                  onClick={() =>
-                    setIncludedGroupIds(
-                      data.groups
-                        .filter((g) => getFundOwnerLabel(g.ownerType, g.ownerLabel) === oLabel)
-                        .map((g) => g.id)
-                    )
-                  }
-                  className="px-2 py-1 rounded-md bg-white border border-slate-200 text-slate-600 hover:text-emerald-700 hover:border-emerald-300 transition-colors"
-                >
-                  {oLabel}만
-                </button>
-              ))}
               <button
                 type="button"
-                onClick={() => setIncludedGroupIds(data.groups.map((g) => g.id))}
+                onClick={() => setIncludedGroupIds(scopedGroups.map((g) => g.id))}
                 className="px-2 py-1 rounded-md bg-white border border-slate-200 text-slate-600 hover:text-indigo-700 hover:border-indigo-300 transition-colors"
               >
                 전체 선택
@@ -661,7 +842,7 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs font-medium">
-            {data.groups.map((g, idx) => {
+            {scopedGroups.map((g, idx) => {
               const isChecked = activeGroupIdSet.has(g.id);
               const color = GROUP_COLORS[idx % GROUP_COLORS.length];
               return (
@@ -762,7 +943,7 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
                   return null;
                 }}
               />
-              {data.groups.map((g, idx) => {
+              {scopedGroups.map((g, idx) => {
                 if (!activeGroupIdSet.has(g.id)) return null;
                 const displayName =
                   normalizeBrokerName(g.broker) !== '미지정' ? `${g.broker} · ${g.name}` : g.name;

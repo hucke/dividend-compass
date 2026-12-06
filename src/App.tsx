@@ -20,9 +20,28 @@ export const App: React.FC = () => {
   const [selectedStockCode, setSelectedStockCode] = useState<string>('005930');
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
   const [afterTax, setAfterTax] = useState<boolean>(false);
+  const [isDark, setIsDark] = useState<boolean>(() => {
+    try {
+      return document.documentElement.classList.contains('dark');
+    } catch {
+      return false;
+    }
+  });
   const [dividendData, setDividendData] = useState<StockDividendData | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (isDark) {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    try {
+      localStorage.setItem('dividend_theme', isDark ? 'dark' : 'light');
+    } catch {}
+  }, [isDark]);
 
   useEffect(() => {
     const fetchStockData = async () => {
@@ -56,8 +75,13 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
-      <Header activeTab={activeTab} setActiveTab={setActiveTab} />
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col font-sans transition-colors">
+      <Header
+        activeTab={activeTab}
+        setActiveTab={setActiveTab}
+        isDark={isDark}
+        onToggleTheme={() => setIsDark((prev) => !prev)}
+      />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
         {/* 탭 1: 나의 포트폴리오 (국내 전용 / 미국 전용 그룹 관리) */}

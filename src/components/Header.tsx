@@ -1,14 +1,30 @@
 import React from 'react';
-import { TrendingUp, BarChart3, Calculator, Globe, CalendarDays, PieChart } from 'lucide-react';
+import {
+  TrendingUp,
+  BarChart3,
+  Calculator,
+  Globe,
+  CalendarDays,
+  PieChart,
+  Moon,
+  Sun,
+} from 'lucide-react';
 
 export type AppTab = 'simulator' | 'overview' | 'investment' | 'calendar' | 'detail' | 'ranking';
 
 interface HeaderProps {
   activeTab: AppTab;
   setActiveTab: (tab: AppTab) => void;
+  isDark: boolean;
+  onToggleTheme: () => void;
 }
 
-export const Header: React.FC<HeaderProps> = ({ activeTab, setActiveTab }) => {
+export const Header: React.FC<HeaderProps> = ({
+  activeTab,
+  setActiveTab,
+  isDark,
+  onToggleTheme,
+}) => {
   return (
     <header className="bg-white border-b border-slate-200 sticky top-0 z-40 shadow-sm">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -95,6 +111,21 @@ export const Header: React.FC<HeaderProps> = ({ activeTab, setActiveTab }) => {
             >
               <BarChart3 className="w-4 h-4" />
               <span className="hidden sm:inline">고배당주 랭킹</span>
+            </button>
+
+            {/* 라이트 / 다크 테마 전환 버튼 */}
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              className="ml-1 p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+              title={isDark ? '라이트 모드로 전환' : '다크 모드로 전환'}
+              aria-label={isDark ? '라이트 모드로 전환' : '다크 모드로 전환'}
+            >
+              {isDark ? (
+                <Sun className="w-4 h-4 text-amber-400" />
+              ) : (
+                <Moon className="w-4 h-4 text-slate-600" />
+              )}
             </button>
           </nav>
         </div>

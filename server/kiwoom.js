@@ -28,6 +28,7 @@ const ALLOWED_READ_ONLY_API_IDS = new Set([
   'kt00001',  // 국내주식 예수금상세현황요청
   'kt00018',  // 국내주식 계좌평가잔고내역요청
   'ust21070', // 미국주식 원장잔고확인
+  'ust21100', // 미국주식 거래내역
   'ust21160', // 미국주식 예수금 상세
   'ust21110'  // 해외주식 예수금
 ]);
@@ -731,5 +732,266 @@ export async function fetchKiwoomUsBalance(profileId) {
     },
     rspMsg: rootData?.return_msg || '',
     items: resolvedItems
+  };
+}
+
+/**
+ * 미국주식 기간별 거래내역 조회 및 실현손익 집계 (ust21100 미국주식 거래내역)
+ */
+export async function fetchKiwoomUsTrades(
+  profileId,
+  { startDate, endDate, exchangeRate = 1350, avgCostByCode = {} } = {}
+) {
+  const nowKst = new Date(Date.now() + 9 * 60 * 60 * 1000);
+  const pad = (n) => String(n).padStart(2, '0');
+  const defaultYear = nowKst.getUTCFullYear();
+  const cleanStart =
+    String(startDate || `${defaultYear}0101`).replace(/[^0-9]/g, '').slice(0, 8) ||
+    `${defaultYear}0101`;
+  const cleanEnd =
+    String(
+      endDate ||
+        `${defaultYear}${pad(nowKst.getUTCMonth() + 1)}${pad(nowKst.getUTCDate())}`
+    )
+      .replace(/[^0-9]/g, '')
+      .slice(0, 8);
+
+  let contYn = 'N';
+  let nextKey = '';
+  let rootData = {};
+  const allRows = [];
+
+  for (let page = 0; page < 20; page++) {
+    if (page > 0) {
+      await sleep(250);
+    }
+    const { data, headers } = await callKiwoom(
+      profileId,
+      '/api/us/acnt',
+      'ust21100',
+      {
+        tp: '3',               // 조회구분 (3: 매매 [매수+매도], 0: 전체, 4: 매수, 5: 매도)
+        strt_dt: cleanStart,   // 시작일자 (YYYYMMDD)
+        end_dt: cleanEnd,      // 종료일자 (YYYYMMDD)
+        krw_repl_skip_yn: 'Y'  // 원화대용입출금제외여부 (Y: 제외)
+      },
+      { contYn, nextKey }
+    );
+
+    if (page === 0) {
+      rootData = data;
+    }
+
+    const pageRows = Array.isArray(data?.result_list)
+      ? data.result_list
+      : Object.values(data || {}).find((v) => Array.isArray(v)) || [];
+    allRows.push(...pageRows);
+
+    const resContYn = String(headers['cont-yn'] || headers['Cont-Yn'] || '').trim().toUpperCase();
+    const resNextKey = String(headers['next-key'] || headers['Next-Key'] || '').trim();
+    if (resContYn === 'Y' && resNextKey) {
+      contYn = 'Y';
+      nextKey = resNextKey;
+    } else {
+      break;
+    }
+  }
+
+  // 거래내역 정규화 (매수/매도 체결 건 추출 - ust21100 실응답 필드 기준)
+  const parsedTrades = [];
+  for (const row of allRows) {
+    const rawType = String(
+      row.rmrk_nm ??
+        row.trde_tp_nm ??
+        row.sll_buy_tp_nm ??
+        row.io_tp_nm ??
+        row.trde_nm ??
+        row.trde_kind_nm ??
+        row.tp_nm ??
+        row.trde_tp ??
+        ''
+    ).trim();
+    const isSell = /매도|SELL|SLL/i.test(rawType);
+    const isBuy = /매수|BUY/i.test(rawType);
+    if (!isSell && !isBuy) continue;
+
+    const ticker = String(
+      row.stk_cd ?? row.sym_cd ?? row.itm_no ?? row.frgn_stk_cd ?? ''
+    )
+      .trim()
+      .toUpperCase();
+    const name =
+      String(row.stk_nm ?? row.itm_nm ?? row.frgn_stk_nm ?? ticker).trim() || ticker;
+    const qty = Math.abs(
+      parseKiwoomNum(
+        row.deal_qty ??
+          row.cntr_qty ??
+          row.trde_qty ??
+          row.frgn_trde_qty ??
+          row.ccld_qty ??
+          row.qty
+      )
+    );
+    if (!ticker || qty <= 0) continue;
+
+    const priceUsd = Math.abs(
+      parseKiwoomNum(
+        row.uv_exrt ??
+          row.cntr_prc ??
+          row.trde_uv ??
+          row.frgn_trde_uv ??
+          row.ccld_uv ??
+          row.prc ??
+          row.uv
+      )
+    );
+    const amountUsd =
+      Math.abs(
+        parseKiwoomNum(
+          row.fc_deal_amt ??
+            row.cntr_amt ??
+            row.trde_amt ??
+            row.frgn_trde_amt ??
+            row.sttl_amt ??
+            row.amt
+        )
+      ) || priceUsd * qty;
+    const feeUsd =
+      Math.abs(parseKiwoomNum(row.fc_cmsn ?? row.comm ?? row.cmsn ?? row.frgn_cmsn ?? row.tot_fee ?? row.fee)) +
+      Math.abs(parseKiwoomNum(row.fc_deal_tax ?? 0)) +
+      Math.abs(parseKiwoomNum(row.frgn_pay_txam ?? 0));
+    const rowDate = String(
+      row.deal_dt ??
+        row.trde_dt ??
+        row.ord_dt ??
+        row.ccld_dt ??
+        row.sttl_dt ??
+        row.proc_dt ??
+        row.dt ??
+        ''
+    ).trim();
+    const rowTime = String(row.proc_time ?? '').trim();
+    const rowDealNo = String(row.deal_no ?? '').trim();
+    const rowFx =
+      Math.abs(parseKiwoomNum(row.exrt ?? row.fx_rt ?? row.std_exrt ?? row.aply_exrt)) ||
+      Number(exchangeRate || 1350);
+
+    // API 응답에 실현손익 필드가 직접 포함된 경우 우선 활용
+    const hasDirectKrw =
+      row.rlzt_pl_krw !== undefined ||
+      row.krw_rlzt_pl !== undefined ||
+      row.rlzt_pl !== undefined;
+    const directKrw = hasDirectKrw
+      ? parseKiwoomNum(row.rlzt_pl_krw ?? row.krw_rlzt_pl ?? row.rlzt_pl)
+      : null;
+    const hasDirectUsd = row.frgn_rlzt_pl !== undefined || row.usd_rlzt_pl !== undefined;
+    const directUsd = hasDirectUsd
+      ? parseKiwoomNum(row.frgn_rlzt_pl ?? row.usd_rlzt_pl)
+      : null;
+
+    parsedTrades.push({
+      date: rowDate,
+      time: rowTime,
+      dealNo: rowDealNo,
+      code: ticker,
+      name,
+      side: isSell ? 'SELL' : 'BUY',
+      rawType,
+      quantity: qty,
+      priceUsd: Number(priceUsd.toFixed(4)),
+      amountUsd: Number(amountUsd.toFixed(2)),
+      feeUsd: Number(feeUsd.toFixed(2)),
+      fxRate: rowFx,
+      directKrw,
+      directUsd
+    });
+  }
+
+  // 날짜 + 체결시간 + 거래번호 오름차순 정렬 후 이동평균 단가 추적
+  parsedTrades.sort((a, b) =>
+    `${a.date}${a.time}${a.dealNo}`.localeCompare(`${b.date}${b.time}${b.dealNo}`)
+  );
+
+  const buyAvgMap = new Map(); // ticker -> { qty, totalCostUsd }
+  const sellTrades = [];
+  let buyCount = 0;
+  let totalRealizedGainKrw = 0;
+  let totalRealizedGainUsd = 0;
+
+  for (const t of parsedTrades) {
+    if (t.side === 'BUY') {
+      buyCount += 1;
+      const cur = buyAvgMap.get(t.code) || { qty: 0, totalCostUsd: 0 };
+      cur.qty += t.quantity;
+      cur.totalCostUsd += t.amountUsd + t.feeUsd;
+      buyAvgMap.set(t.code, cur);
+      continue;
+    }
+
+    // SELL 건 실현손익 계산
+    const tracked = buyAvgMap.get(t.code);
+    const trackedAvg = tracked && tracked.qty > 0 ? tracked.totalCostUsd / tracked.qty : 0;
+    const portfolioAvg = Number(avgCostByCode[t.code] || 0);
+    const costBasisUsd = trackedAvg > 0 ? trackedAvg : portfolioAvg;
+
+    let realizedGainKrw = 0;
+    let realizedGainUsd = 0;
+    let calcSource = 'estimated';
+
+    if (t.directKrw !== null && t.directKrw !== 0) {
+      realizedGainKrw = Math.round(t.directKrw);
+      realizedGainUsd = Number((t.directKrw / t.fxRate).toFixed(2));
+      calcSource = 'api';
+    } else if (t.directUsd !== null && t.directUsd !== 0) {
+      realizedGainUsd = Number(t.directUsd.toFixed(2));
+      realizedGainKrw = Math.round(t.directUsd * t.fxRate);
+      calcSource = 'api';
+    } else if (costBasisUsd > 0) {
+      realizedGainUsd = Number(
+        ((t.priceUsd - costBasisUsd) * t.quantity - t.feeUsd).toFixed(2)
+      );
+      realizedGainKrw = Math.round(realizedGainUsd * t.fxRate);
+      calcSource = trackedAvg > 0 ? 'trades_avg' : 'portfolio_avg';
+    } else {
+      calcSource = 'unknown_cost';
+    }
+
+    if (tracked && tracked.qty > 0) {
+      const deductQty = Math.min(tracked.qty, t.quantity);
+      const avg = tracked.totalCostUsd / tracked.qty;
+      tracked.qty -= deductQty;
+      tracked.totalCostUsd = Math.max(0, tracked.totalCostUsd - avg * deductQty);
+    }
+
+    totalRealizedGainKrw += realizedGainKrw;
+    totalRealizedGainUsd += realizedGainUsd;
+
+    sellTrades.push({
+      date: t.date,
+      code: t.code,
+      name: t.name,
+      quantity: t.quantity,
+      priceUsd: t.priceUsd,
+      costBasisUsd: Number(costBasisUsd.toFixed(4)),
+      amountUsd: t.amountUsd,
+      feeUsd: t.feeUsd,
+      fxRate: t.fxRate,
+      realizedGainUsd,
+      realizedGainKrw,
+      calcSource
+    });
+  }
+
+  return {
+    startDate: cleanStart,
+    endDate: cleanEnd,
+    rawRowCount: allRows.length,
+    totalTradeCount: parsedTrades.length,
+    buyCount,
+    sellCount: sellTrades.length,
+    estimatedRealizedGainKrw: Math.round(totalRealizedGainKrw),
+    estimatedRealizedGainUsd: Number(totalRealizedGainUsd.toFixed(2)),
+    sellTrades: sellTrades.reverse(), // 최신 매도 건이 위로 오도록
+    rspMsg: rootData?.return_msg || ''
   };
 }

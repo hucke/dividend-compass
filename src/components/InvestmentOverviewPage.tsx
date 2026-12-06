@@ -16,6 +16,7 @@ import {
   CheckCircle2,
   Globe,
   Briefcase,
+  Calculator,
 } from 'lucide-react';
 import {
   AccountType,
@@ -24,6 +25,7 @@ import {
   MarketType,
 } from '../types';
 import { InvestmentSnapshotCompare } from './InvestmentSnapshotCompare';
+import { UsCapitalGainsTaxCalculator } from './UsCapitalGainsTaxCalculator';
 import { formatMoney } from '../utils/format';
 import {
   getAccountTypeLabel,
@@ -81,8 +83,8 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
     direction: 'asc' | 'desc';
   }>({ key: 'weight', direction: 'desc' });
 
-  // 서브탭(현재 현황 / 변화 비교·추이) 및 스냅샷 상태
-  const [activeSubTab, setActiveSubTab] = useState<'current' | 'compare'>('current');
+  // 서브탭(현재 현황 / 변화 비교·추이 / 미국 양도세 계산) 및 스냅샷 상태
+  const [activeSubTab, setActiveSubTab] = useState<'current' | 'compare' | 'usTax'>('current');
   const [snapshots, setSnapshots] = useState<InvestmentSnapshot[]>([]);
   const [showSaveForm, setShowSaveForm] = useState(false);
   const [snapshotLabelInput, setSnapshotLabelInput] = useState('');
@@ -688,6 +690,18 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
                 </span>
               )}
             </button>
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('usTax')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg transition-all ${
+                activeSubTab === 'usTax'
+                  ? 'bg-white text-blue-700 shadow-sm'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <Calculator className="w-3.5 h-3.5" />
+              <span>🇺🇸 미국 양도세 계산</span>
+            </button>
           </div>
           <span className="text-[11px] text-slate-400">
             주 1회 자동 스냅샷 저장 · 수동 저장으로 언제든 시점 비교 가능
@@ -855,6 +869,14 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
           onRenameSnapshot={handleRenameSnapshot}
           onDeleteSnapshot={handleDeleteSnapshot}
           savingSnapshot={savingSnapshot}
+        />
+      ) : activeSubTab === 'usTax' ? (
+        <UsCapitalGainsTaxCalculator
+          usHoldings={scopedHoldings.filter((h) => h.market === 'US')}
+          exchangeRate={data.exchangeRate}
+          effectiveOwnerKey={effectiveOwnerKey}
+          activeOwnerLabel={activeOwnerLabel}
+          onSelectStock={onSelectStock}
         />
       ) : (
         <>

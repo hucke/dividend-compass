@@ -35,7 +35,8 @@ import {
   saveKiwoomProfile,
   deleteKiwoomProfile,
   fetchKiwoomKrBalance,
-  fetchKiwoomUsBalance
+  fetchKiwoomUsBalance,
+  fetchKiwoomUsTrades
 } from './kiwoom.js';
 import {
   listSnapshots,
@@ -901,6 +902,10 @@ async function computeInvestmentOverview() {
           ownerType: groupOwnerType,
           ownerLabel: groupOwnerLabel,
           quantity: qty,
+          purchasePrice:
+            item.purchasePrice !== undefined && Number(item.purchasePrice) > 0
+              ? Number(item.purchasePrice)
+              : undefined,
           valueKrw: valKrw
         });
       }
@@ -1870,6 +1875,51 @@ app.post('/api/kiwoom/balance', async (req, res) => {
   } catch (err) {
     console.error('KIWOOM balance error:', err.message);
     res.status(400).json({ error: err.message || '키움증권 잔고 조회 실패' });
+  }
+});
+
+// 키움 미국주식 기간별 거래내역(ust21100) 및 기실현 손익 조회
+app.post('/api/kiwoom/us-trades', async (req, res) => {
+  const { profileId, year, startDate, endDate } = req.body || {};
+  try {
+    const fxInfo = await getUsdKrwRate();
+    const exchangeRate = fxInfo.rate || 1350;
+
+    // 포트폴리오에 저장된 미국주식 평균매수가를 티커별 폴백 취득원가로 전달
+    const { groups } = loadPortfolioGroups();
+    const avgCostByCode = {};
+    for (const g of groups) {
+      if (g.market !== 'US') continue;
+      if (profileId && g.kiwoomProfileId && g.kiwoomProfileId !== profileId) continue;
+      for (const item of g.items || []) {
+        const ticker = String(item.code || '').split('.')[0].toUpperCase();
+        const price = Number(item.purchasePrice || 0);
+        if (ticker && price > 0 && !avgCostByCode[ticker]) {
+          avgCostByCode[ticker] = price;
+        }
+      }
+    }
+
+    const nowKst = new Date(Date.now() + 9 * 60 * 60 * 1000);
+    const pad = (n) => String(n).padStart(2, '0');
+    const targetYear = Number(year) || nowKst.getUTCFullYear();
+    const resolvedStart = startDate || `${targetYear}0101`;
+    const resolvedEnd =
+      endDate ||
+      (targetYear === nowKst.getUTCFullYear()
+        ? `${targetYear}${pad(nowKst.getUTCMonth() + 1)}${pad(nowKst.getUTCDate())}`
+        : `${targetYear}1231`);
+
+    const result = await fetchKiwoomUsTrades(profileId, {
+      startDate: resolvedStart,
+      endDate: resolvedEnd,
+      exchangeRate,
+      avgCostByCode
+    });
+    res.json(result);
+  } catch (err) {
+    console.error('KIWOOM us-trades error:', err.message);
+    res.status(400).json({ error: err.message || '키움증권 미국주식 거래내역 조회 실패' });
   }
 });
 

@@ -339,6 +339,7 @@ export interface InvestmentHoldingAccount {
   ownerType?: FundOwnerType;
   ownerLabel?: string;
   quantity: number;
+  purchasePrice?: number;
   valueKrw: number;
 }
 

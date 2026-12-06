@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Calculator,
   Plus,
@@ -224,7 +224,12 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
     );
   };
 
-  // 1. 마운트 시 서버에서 포트폴리오 그룹 불러오기
+  // 시뮬레이션/이력 비동기 요청 경쟁 조건 방지용 시퀀스 ID
+  const simReqIdRef = useRef(0);
+  const historyReqIdRef = useRef(0);
+
+  // 1. 마운트 시 최초 1회만 서버에서 포트폴리오 그룹 불러오기
+  //    (selectedGroupId 변경 때마다 재조회하면 직전 편집/저장 요청과 경쟁하여 기존 데이터로 덮어씌워지는 버그 방지)
   useEffect(() => {
     const loadGroups = async () => {
       try {
@@ -245,7 +250,16 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
       }
     };
     loadGroups();
-  }, [selectedGroupId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 외부(종합 현황 등)에서 selectedGroupId가 전달되면 활성 그룹 ID만 전환
+  useEffect(() => {
+    if (!groupsLoaded || !selectedGroupId) return;
+    if (selectedGroupId !== activeGroupId && groups.some((g) => g.id === selectedGroupId)) {
+      setActiveGroupId(selectedGroupId);
+    }
+  }, [selectedGroupId, groupsLoaded, groups, activeGroupId]);
 
   const activeGroup = groups.find((g) => g.id === activeGroupId) || groups[0] || null;
   const items = activeGroup?.items || [];
@@ -279,14 +293,16 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
     saveGroupsToServer(updatedGroups);
   };
 
-  // 시뮬레이션 API 호출
+  // 시뮬레이션 API 호출 (최신 요청만 반영하여 탭 전환 시 이전 계좌 결과가 덮어씌워지는 현상 방지)
   const runSimulation = async (
     currentItems: PortfolioItem[],
     market: MarketType,
     isAfterTax: boolean
   ) => {
+    const reqId = ++simReqIdRef.current;
     if (currentItems.length === 0) {
       setResult(null);
+      setLoading(false);
       return;
     }
     setLoading(true);
@@ -297,6 +313,7 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
         body: JSON.stringify({ items: currentItems, market, afterTax: isAfterTax })
       });
       const data = await res.json();
+      if (reqId !== simReqIdRef.current) return;
       setResult(data);
       if (data.availableYears && data.availableYears.length > 0) {
         setSelectedYear((prev) => {
@@ -305,20 +322,25 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
         });
       }
     } catch (err) {
+      if (reqId !== simReqIdRef.current) return;
       console.error('시뮬레이션 실패:', err);
     } finally {
-      setLoading(false);
+      if (reqId === simReqIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
-  // 보유 종목 배당 이력 API 호출
+  // 보유 종목 배당 이력 API 호출 (최신 요청만 반영)
   const fetchHistory = async (
     currentItems: PortfolioItem[],
     market: MarketType,
     isAfterTax: boolean
   ) => {
+    const reqId = ++historyReqIdRef.current;
     if (currentItems.length === 0) {
       setHistoryResult(null);
+      setHistoryLoading(false);
       return;
     }
     setHistoryLoading(true);
@@ -329,11 +351,15 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
         body: JSON.stringify({ items: currentItems, market, afterTax: isAfterTax })
       });
       const data = await res.json();
+      if (reqId !== historyReqIdRef.current) return;
       setHistoryResult(data);
     } catch (err) {
+      if (reqId !== historyReqIdRef.current) return;
       console.error('배당 이력 조회 실패:', err);
     } finally {
-      setHistoryLoading(false);
+      if (reqId === historyReqIdRef.current) {
+        setHistoryLoading(false);
+      }
     }
   };
 
@@ -366,13 +392,17 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
     return () => clearTimeout(timer);
   }, [searchQuery, activeMarket]);
 
-  // 그룹 전환
+  // 그룹 전환 (activeGroupId만 서버에 반영하여 전체 계좌 데이터 덮어쓰기 방지)
   const handleSelectGroup = (id: string) => {
     setActiveGroupId(id);
     setShowSearch(false);
     setSearchQuery('');
     onGroupChange?.(id);
-    saveGroupsToServer(groups, id);
+    fetch('/api/portfolio/active-group', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ activeGroupId: id })
+    }).catch(() => {});
   };
 
   // 새 계좌(그룹) 생성

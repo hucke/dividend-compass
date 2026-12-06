@@ -237,6 +237,16 @@ export const NhPlugSyncModal: React.FC<NhPlugSyncModalProps> = ({
 
   const handleSyncToPortfolio = async () => {
     if (!selectedAcctNo) return;
+    if (syncMode === 'replace' && targetGroupId) {
+      const target = existingGroups.find((g) => g.id === targetGroupId);
+      const targetBroker = normalizeBrokerName(target?.broker);
+      if (target && targetBroker !== '미지정' && targetBroker !== '나무증권(NH)') {
+        const ok = window.confirm(
+          `선택한 대상 계좌는 '${targetBroker} · ${target.name}'입니다.\n나무증권(NH) 잔고로 덮어쓰면 기존 ${target.items.length}개 종목이 모두 대체됩니다. 계속하시겠습니까?`
+        );
+        if (!ok) return;
+      }
+    }
     setSyncing(true);
     setError(null);
     try {

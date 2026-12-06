@@ -517,6 +517,25 @@ app.post('/api/portfolio/groups', (req, res) => {
   }
 });
 
+// 현재 선택된 활성 그룹 ID만 안전하게 변경 (타 탭/동기화 데이터 덮어쓰기 방지)
+app.patch('/api/portfolio/active-group', (req, res) => {
+  const { activeGroupId } = req.body || {};
+  if (!activeGroupId) {
+    return res.status(400).json({ error: 'activeGroupId가 필요합니다.' });
+  }
+  try {
+    const current = loadPortfolioGroups();
+    if (!current.groups.some((g) => g.id === activeGroupId)) {
+      return res.status(404).json({ error: '해당 그룹을 찾을 수 없습니다.' });
+    }
+    savePortfolioGroups({ activeGroupId, groups: current.groups });
+    res.json({ status: 'ok', activeGroupId });
+  } catch (err) {
+    console.error('Update activeGroupId error:', err);
+    res.status(500).json({ error: '활성 그룹 변경 실패' });
+  }
+});
+
 // 단일 그룹 시뮬레이션 API
 app.post('/api/portfolio/simulate', async (req, res) => {
   const { items, market = 'KR', afterTax = false } = req.body;

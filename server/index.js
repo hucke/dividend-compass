@@ -37,6 +37,13 @@ import {
   fetchKiwoomKrBalance,
   fetchKiwoomUsBalance
 } from './kiwoom.js';
+import {
+  listSnapshots,
+  saveSnapshot,
+  maybeAutoSaveWeeklySnapshot,
+  updateSnapshotLabel,
+  deleteSnapshot
+} from './snapshots.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -761,12 +768,11 @@ app.get('/api/portfolio/overview', async (req, res) => {
   }
 });
 
-// 종합 투자 현황 API (종목별 통합 보유 수량, 비중, 증권사/계좌별/시장별 비중)
-app.get('/api/portfolio/investment-overview', async (req, res) => {
-  try {
-    const fxInfo = await getUsdKrwRate();
-    const exchangeRate = fxInfo.rate || 1350;
-    const { groups } = loadPortfolioGroups();
+// 종합 투자 현황 계산 공용 함수 (종목별 통합 보유 수량, 비중, 증권사/계좌별/시장별/자금용도별 집계)
+async function computeInvestmentOverview() {
+  const fxInfo = await getUsdKrwRate();
+  const exchangeRate = fxInfo.rate || 1350;
+  const { groups } = loadPortfolioGroups();
 
     // 1) 고유 종목 코드 수집 후 병렬 조회
     const uniqueCodeSet = new Set();
@@ -956,7 +962,7 @@ app.get('/api/portfolio/investment-overview', async (req, res) => {
       }))
       .sort((a, b) => b.totalInvestmentKrw - a.totalInvestmentKrw);
 
-    res.json({
+    return {
       exchangeRate,
       exchangeUpdatedAt: fxInfo.updatedAt,
       summary: {
@@ -987,10 +993,68 @@ app.get('/api/portfolio/investment-overview', async (req, res) => {
       accountTypeWeights,
       accountSummaries,
       holdings
+    };
+}
+
+// 종합 투자 현황 API (주 1회 자동 스냅샷 저장 포함)
+app.get('/api/portfolio/investment-overview', async (req, res) => {
+  try {
+    const overview = await computeInvestmentOverview();
+    const autoResult = maybeAutoSaveWeeklySnapshot(overview);
+    res.json({
+      ...overview,
+      autoSnapshotSaved: Boolean(autoResult?.created)
     });
   } catch (err) {
     console.error('Investment overview error:', err);
     res.status(500).json({ error: '종합 투자 현황 계산 중 오류가 발생했습니다.' });
+  }
+});
+
+// 투자 현황 스냅샷 목록 조회
+app.get('/api/portfolio/snapshots', (req, res) => {
+  try {
+    res.json({ snapshots: listSnapshots() });
+  } catch (err) {
+    console.error('List snapshots error:', err);
+    res.status(500).json({ error: '스냅샷 목록 조회 중 오류가 발생했습니다.' });
+  }
+});
+
+// 현재 투자 현황 수동 스냅샷 저장
+app.post('/api/portfolio/snapshots', async (req, res) => {
+  const { label = '', snapshotData } = req.body || {};
+  try {
+    const overview =
+      snapshotData && snapshotData.summary && Array.isArray(snapshotData.holdings)
+        ? snapshotData
+        : await computeInvestmentOverview();
+    const result = saveSnapshot(overview, { label, type: 'manual' });
+    res.json({ status: 'ok', snapshot: result.snapshot, snapshots: result.snapshots });
+  } catch (err) {
+    console.error('Save snapshot error:', err);
+    res.status(500).json({ error: err.message || '스냅샷 저장 중 오류가 발생했습니다.' });
+  }
+});
+
+// 스냅샷 이름(메모) 수정
+app.patch('/api/portfolio/snapshots/:id', (req, res) => {
+  const { label = '' } = req.body || {};
+  try {
+    const result = updateSnapshotLabel(req.params.id, label);
+    res.json({ status: 'ok', snapshot: result.snapshot, snapshots: result.snapshots });
+  } catch (err) {
+    res.status(400).json({ error: err.message || '스냅샷 이름 수정 실패' });
+  }
+});
+
+// 스냅샷 삭제
+app.delete('/api/portfolio/snapshots/:id', (req, res) => {
+  try {
+    const snapshots = deleteSnapshot(req.params.id);
+    res.json({ status: 'ok', snapshots });
+  } catch (err) {
+    res.status(500).json({ error: err.message || '스냅샷 삭제 실패' });
   }
 });
 

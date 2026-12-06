@@ -11,8 +11,17 @@ import {
   Search,
   BarChart3,
   Users,
+  Camera,
+  History,
+  CheckCircle2,
 } from 'lucide-react';
-import { AccountType, InvestmentOverviewResult, MarketType } from '../types';
+import {
+  AccountType,
+  InvestmentOverviewResult,
+  InvestmentSnapshot,
+  MarketType,
+} from '../types';
+import { InvestmentSnapshotCompare } from './InvestmentSnapshotCompare';
 import { formatMoney } from '../utils/format';
 import {
   getAccountTypeLabel,
@@ -64,6 +73,23 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
     direction: 'asc' | 'desc';
   }>({ key: 'weight', direction: 'desc' });
 
+  // 서브탭(현재 현황 / 변화 비교·추이) 및 스냅샷 상태
+  const [activeSubTab, setActiveSubTab] = useState<'current' | 'compare'>('current');
+  const [snapshots, setSnapshots] = useState<InvestmentSnapshot[]>([]);
+  const [showSaveForm, setShowSaveForm] = useState(false);
+  const [snapshotLabelInput, setSnapshotLabelInput] = useState('');
+  const [savingSnapshot, setSavingSnapshot] = useState(false);
+  const [snapshotNotice, setSnapshotNotice] = useState<string | null>(null);
+
+  const fetchSnapshots = async () => {
+    try {
+      const res = await fetch('/api/portfolio/snapshots');
+      if (!res.ok) return;
+      const json = await res.json();
+      setSnapshots(Array.isArray(json.snapshots) ? json.snapshots : []);
+    } catch {}
+  };
+
   const fetchInvestmentOverview = async () => {
     setLoading(true);
     setError(null);
@@ -74,6 +100,10 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
       }
       const json: InvestmentOverviewResult = await res.json();
       setData(json);
+      if (json.autoSnapshotSaved) {
+        setSnapshotNotice('이번 주 투자 현황 스냅샷이 자동으로 저장되었습니다.');
+        setTimeout(() => setSnapshotNotice(null), 4000);
+      }
       const keys = Array.from(
         new Set(
           (json.accountSummaries || []).map((a) => a.ownerKey).length > 0
@@ -88,11 +118,63 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
         if (keys.includes('SELF')) return 'SELF';
         return keys[0] || 'ALL';
       });
+      await fetchSnapshots();
     } catch (err: any) {
       setError(err.message || '데이터 로딩 오류');
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleSaveSnapshot = async (label: string) => {
+    setSavingSnapshot(true);
+    try {
+      const res = await fetch('/api/portfolio/snapshots', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          label: label.trim(),
+          snapshotData: data || undefined,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || '스냅샷 저장 실패');
+      setSnapshots(Array.isArray(json.snapshots) ? json.snapshots : []);
+      setSnapshotLabelInput('');
+      setShowSaveForm(false);
+      setSnapshotNotice(`'${json.snapshot?.label || '현재 현황'}' 스냅샷이 저장되었습니다.`);
+      setTimeout(() => setSnapshotNotice(null), 3500);
+    } catch (err: any) {
+      alert(err.message || '스냅샷 저장 중 오류가 발생했습니다.');
+    } finally {
+      setSavingSnapshot(false);
+    }
+  };
+
+  const handleRenameSnapshot = async (id: string, label: string) => {
+    const res = await fetch(`/api/portfolio/snapshots/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label }),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      alert(json.error || '스냅샷 이름 수정 실패');
+      return;
+    }
+    setSnapshots(Array.isArray(json.snapshots) ? json.snapshots : []);
+  };
+
+  const handleDeleteSnapshot = async (id: string) => {
+    const res = await fetch(`/api/portfolio/snapshots/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      alert(json.error || '스냅샷 삭제 실패');
+      return;
+    }
+    setSnapshots(Array.isArray(json.snapshots) ? json.snapshots : []);
   };
 
   useEffect(() => {
@@ -439,19 +521,114 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
             </p>
           </div>
 
-          <button
-            onClick={fetchInvestmentOverview}
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 disabled:opacity-50"
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowSaveForm((prev) => !prev)}
+              disabled={savingSnapshot}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl shadow-sm disabled:opacity-50"
+            >
+              <Camera className="w-3.5 h-3.5" />
+              현재 현황 저장
+            </button>
+            <button
+              onClick={fetchInvestmentOverview}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              새로고침
+            </button>
+          </div>
+        </div>
+
+        {/* 스냅샷 저장 인라인 입력 폼 */}
+        {showSaveForm && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleSaveSnapshot(snapshotLabelInput);
+            }}
+            className="mb-4 p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 flex flex-wrap items-center gap-2"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            새로고침
-          </button>
+            <input
+              type="text"
+              value={snapshotLabelInput}
+              onChange={(e) => setSnapshotLabelInput(e.target.value)}
+              placeholder="스냅샷 메모 입력 (선택, 예: 12월 리밸런싱 후 / 급여 추매 전)"
+              className="flex-1 min-w-[220px] px-3 py-2 text-xs bg-white border border-emerald-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              autoFocus
+            />
+            <button
+              type="submit"
+              disabled={savingSnapshot}
+              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg disabled:opacity-50"
+            >
+              {savingSnapshot ? '저장 중...' : '스냅샷 저장'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSaveForm(false)}
+              className="px-3 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900"
+            >
+              취소
+            </button>
+          </form>
+        )}
+
+        {/* 스냅샷 저장 알림 */}
+        {snapshotNotice && (
+          <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+            <span>{snapshotNotice}</span>
+          </div>
+        )}
+
+        {/* 서브탭 바: 현재 투자 현황 / 변화 비교 · 추이 */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 pb-4 border-t border-slate-100">
+          <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-bold">
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('current')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg transition-all ${
+                activeSubTab === 'current'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <PieChartIcon className="w-3.5 h-3.5" />
+              <span>현재 투자 현황</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('compare')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg transition-all ${
+                activeSubTab === 'compare'
+                  ? 'bg-white text-emerald-700 shadow-sm'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>변화 비교 · 추이</span>
+              {snapshots.length > 0 && (
+                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-700 font-bold">
+                  {snapshots.length}
+                </span>
+              )}
+            </button>
+          </div>
+          <span className="text-[11px] text-slate-400">
+            주 1회 자동 스냅샷 저장 · 수동 저장으로 언제든 시점 비교 가능
+          </span>
         </div>
 
         {/* 자금 용도별 분리 탭 바 */}
         {ownerTabs.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-4 pb-5 mb-5 border-t border-b border-slate-100">
+          <div
+            className={`flex flex-wrap items-center justify-between gap-3 pt-4 ${
+              activeSubTab === 'current' ? 'pb-5 mb-5 border-b' : ''
+            } border-t border-slate-100`}
+          >
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-bold text-slate-500 flex items-center gap-1 mr-1">
                 <Users className="w-3.5 h-3.5" />
@@ -516,6 +693,7 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
           </div>
         )}
 
+        {activeSubTab === 'current' && (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {/* 총 평가금액 */}
           <div className="bg-slate-50 rounded-xl p-4 border border-slate-200/80">
@@ -591,8 +769,23 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
             </div>
           </div>
         </div>
+        )}
       </div>
 
+      {activeSubTab === 'compare' ? (
+        <InvestmentSnapshotCompare
+          currentData={data}
+          snapshots={snapshots}
+          effectiveOwnerKey={effectiveOwnerKey}
+          activeOwnerLabel={activeOwnerLabel}
+          onSelectStock={onSelectStock}
+          onSaveSnapshot={handleSaveSnapshot}
+          onRenameSnapshot={handleRenameSnapshot}
+          onDeleteSnapshot={handleDeleteSnapshot}
+          savingSnapshot={savingSnapshot}
+        />
+      ) : (
+        <>
       {/* 2. 비중 분석 (종목 TOP 10 vs 증권사/계좌유형 비중) */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* 종목별 투자 비중 TOP 10 */}
@@ -962,6 +1155,8 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
           </table>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 };

@@ -407,4 +407,13 @@ export interface InvestmentOverviewResult {
     itemCount: number;
   }[];
   holdings: InvestmentOverviewHolding[];
+  autoSnapshotSaved?: boolean;
+}
+
+export interface InvestmentSnapshot extends InvestmentOverviewResult {
+  id: string;
+  savedAt: string;
+  label: string;
+  type: 'manual' | 'auto';
+  weekKey?: string;
 }

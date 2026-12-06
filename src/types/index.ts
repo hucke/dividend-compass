@@ -348,6 +348,7 @@ export interface InvestmentOverviewHolding {
   market: MarketType;
   currency: CurrencyType;
   isEtf: boolean;
+  baseIndex?: string | null;
   currentPrice: number;
   dps: number;
   dividendYield: number;

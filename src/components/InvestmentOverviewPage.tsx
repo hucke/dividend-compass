@@ -14,6 +14,8 @@ import {
   Camera,
   History,
   CheckCircle2,
+  Globe,
+  Briefcase,
 } from 'lucide-react';
 import {
   AccountType,
@@ -29,6 +31,12 @@ import {
   getFundOwnerKey,
   getFundOwnerLabel,
 } from '../utils/accounts';
+import {
+  COUNTRY_META_MAP,
+  InvestmentCountry,
+  classifyInvestmentCountry,
+  isEtfHolding,
+} from '../utils/classification';
 
 interface InvestmentOverviewPageProps {
   onSelectStock: (code: string) => void;
@@ -503,6 +511,70 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
     Number((100 - top10.reduce((acc, h) => acc + h.weight, 0)).toFixed(2))
   );
 
+  // 국가별(미국, 한국, 중국, 기타·글로벌) 투자 비율 집계 (국내 상장 해외 ETF 포함 실제 투자 국가 기준)
+  const countryBuckets: Record<
+    InvestmentCountry,
+    { code: InvestmentCountry; totalValueKrw: number; count: number }
+  > = {
+    US: { code: 'US', totalValueKrw: 0, count: 0 },
+    KR: { code: 'KR', totalValueKrw: 0, count: 0 },
+    CN: { code: 'CN', totalValueKrw: 0, count: 0 },
+    GLOBAL: { code: 'GLOBAL', totalValueKrw: 0, count: 0 },
+  };
+
+  // 투자 수단별(ETF vs 개별주식) 비율 집계
+  let etfValueKrw = 0;
+  let etfCountVal = 0;
+  let etfKrCount = 0;
+  let etfUsCount = 0;
+  let stockValueKrw = 0;
+  let stockCountVal = 0;
+  let stockKrCount = 0;
+  let stockUsCount = 0;
+
+  for (const h of scopedHoldings) {
+    const val = Number(h.totalValueKrw || 0);
+    const country = classifyInvestmentCountry(h);
+    countryBuckets[country].totalValueKrw += val;
+    countryBuckets[country].count += 1;
+
+    if (isEtfHolding(h)) {
+      etfValueKrw += val;
+      etfCountVal += 1;
+      if (h.market === 'US') etfUsCount += 1;
+      else etfKrCount += 1;
+    } else {
+      stockValueKrw += val;
+      stockCountVal += 1;
+      if (h.market === 'US') stockUsCount += 1;
+      else stockKrCount += 1;
+    }
+  }
+
+  const totalInvForRatio = summary.totalInvestmentKrw || 0;
+  const countryOrder: InvestmentCountry[] = ['US', 'KR', 'CN', 'GLOBAL'];
+  const countryBreakdown = countryOrder
+    .filter((c) => c !== 'GLOBAL' || countryBuckets.GLOBAL.totalValueKrw > 0)
+    .map((c) => {
+      const b = countryBuckets[c];
+      const meta = COUNTRY_META_MAP[c];
+      const weight =
+        totalInvForRatio > 0
+          ? Number(((b.totalValueKrw / totalInvForRatio) * 100).toFixed(1))
+          : 0;
+      return {
+        ...meta,
+        totalValueKrw: b.totalValueKrw,
+        count: b.count,
+        weight,
+      };
+    });
+
+  const etfWeight =
+    totalInvForRatio > 0 ? Number(((etfValueKrw / totalInvForRatio) * 100).toFixed(1)) : 0;
+  const stockWeight =
+    totalInvForRatio > 0 ? Number(((stockValueKrw / totalInvForRatio) * 100).toFixed(1)) : 0;
+
   return (
     <div className="space-y-6">
       {/* 1. 상단 헤더 & 핵심 지표 카드 */}
@@ -786,6 +858,143 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
         />
       ) : (
         <>
+      {/* 1-1. 투자 대상별 비율 (국가별: 미국·한국·중국 / 투자 수단별: ETF·개별주식) */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* 국가별 투자 비중 */}
+        <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <Globe className="w-4 h-4 text-blue-600" />
+                국가별 투자 비율
+              </h2>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                국내 상장 해외 ETF(미국·중국 등)는 실제 투자 국가 기준으로 자동 분류됩니다.
+              </p>
+            </div>
+            <span className="text-xs text-slate-400 shrink-0">평가금 기준</span>
+          </div>
+
+          {/* 통합 비율 바 */}
+          <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden flex">
+            {countryBreakdown.map((c) =>
+              c.weight > 0 ? (
+                <div
+                  key={c.code}
+                  className={`${c.barClass} h-full transition-all`}
+                  style={{ width: `${c.weight}%` }}
+                  title={`${c.label} ${c.weight.toFixed(1)}%`}
+                />
+              ) : null
+            )}
+          </div>
+
+          <div className="space-y-2.5">
+            {countryBreakdown.map((c) => (
+              <div key={c.code} className="space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-bold ${c.badgeClass}`}
+                    >
+                      <span>{c.flag}</span>
+                      <span>{c.label}</span>
+                    </span>
+                    <span className="text-[11px] text-slate-400">{c.count}종목</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-slate-500">
+                      {formatMoney(c.totalValueKrw, 'KRW')}
+                    </span>
+                    <span className="font-bold text-slate-900 w-12 text-right">
+                      {c.weight.toFixed(1)}%
+                    </span>
+                  </div>
+                </div>
+                <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                  <div
+                    className={`${c.barClass} h-full rounded-full transition-all`}
+                    style={{ width: `${Math.min(100, c.weight)}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* 투자 수단별 비중 (ETF vs 개별주식) */}
+        <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <Briefcase className="w-4 h-4 text-indigo-600" />
+                투자 수단별 비율 (ETF · 개별주식)
+              </h2>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                패시브·배당 ETF와 개별 주식 간의 자산 배분 비율을 확인합니다.
+              </p>
+            </div>
+            <span className="text-xs text-slate-400 shrink-0">평가금 기준</span>
+          </div>
+
+          {/* 통합 비율 바 */}
+          <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden flex">
+            {etfWeight > 0 && (
+              <div
+                className="bg-indigo-500 h-full transition-all"
+                style={{ width: `${etfWeight}%` }}
+                title={`ETF ${etfWeight.toFixed(1)}%`}
+              />
+            )}
+            {stockWeight > 0 && (
+              <div
+                className="bg-teal-500 h-full transition-all"
+                style={{ width: `${stockWeight}%` }}
+                title={`개별주식 ${stockWeight.toFixed(1)}%`}
+              />
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            {/* ETF 카드 */}
+            <div className="p-4 rounded-xl bg-indigo-50/50 border border-indigo-200/80 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-indigo-800 bg-indigo-100/80 px-2 py-0.5 rounded-md">
+                  ETF
+                </span>
+                <span className="text-lg font-extrabold text-indigo-700">
+                  {etfWeight.toFixed(1)}%
+                </span>
+              </div>
+              <div className="text-sm font-bold text-slate-900">
+                {formatMoney(etfValueKrw, 'KRW')}
+              </div>
+              <div className="text-[11px] text-slate-500">
+                총 {etfCountVal}종목 (국내 {etfKrCount} · 미국 {etfUsCount})
+              </div>
+            </div>
+
+            {/* 개별주식 카드 */}
+            <div className="p-4 rounded-xl bg-teal-50/50 border border-teal-200/80 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-teal-800 bg-teal-100/80 px-2 py-0.5 rounded-md">
+                  개별주식
+                </span>
+                <span className="text-lg font-extrabold text-teal-700">
+                  {stockWeight.toFixed(1)}%
+                </span>
+              </div>
+              <div className="text-sm font-bold text-slate-900">
+                {formatMoney(stockValueKrw, 'KRW')}
+              </div>
+              <div className="text-[11px] text-slate-500">
+                총 {stockCountVal}종목 (국내 {stockKrCount} · 미국 {stockUsCount})
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
       {/* 2. 비중 분석 (종목 TOP 10 vs 증권사/계좌유형 비중) */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* 종목별 투자 비중 TOP 10 */}

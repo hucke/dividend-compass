@@ -875,6 +875,7 @@ async function computeInvestmentOverview() {
             market: stockMarket,
             currency,
             isEtf: Boolean(data.isEtf),
+            baseIndex: data.etfInfo?.baseIndex || null,
             currentPrice: price,
             dps: rawDps,
             dividendYield: Number((data.latest?.yield || 0).toFixed(2)),

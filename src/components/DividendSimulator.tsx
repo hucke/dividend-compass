@@ -158,6 +158,15 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
   const [selectedBrokerFilter, setSelectedBrokerFilter] = useState<string>('ALL');
   const [selectedOwnerFilter, setSelectedOwnerFilter] = useState<string>('ALL');
 
+  // 예수금 인라인 수정 상태
+  const [editingCash, setEditingCash] = useState(false);
+  const [cashInput, setCashInput] = useState('');
+  const [editGroupCash, setEditGroupCash] = useState('');
+
+  // 자금 용도 이름 일괄 변경 상태
+  const [renamingOwnerLabel, setRenamingOwnerLabel] = useState<string | null>(null);
+  const [renamingOwnerInput, setRenamingOwnerInput] = useState('');
+
   // 계좌 간 종목 이동 모달 상태
   const [movingStock, setMovingStock] = useState<{
     code: string;
@@ -397,12 +406,58 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
     setActiveGroupId(id);
     setShowSearch(false);
     setSearchQuery('');
+    setEditingCash(false);
     onGroupChange?.(id);
     fetch('/api/portfolio/active-group', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ activeGroupId: id })
     }).catch(() => {});
+  };
+
+  // 현재 활성 계좌 예수금 수정 / 초기화
+  const handleSaveInlineCash = (nextVal?: number) => {
+    if (!activeGroup) return;
+    const parsed =
+      nextVal !== undefined
+        ? nextVal
+        : Math.max(0, Number(String(cashInput).replace(/,/g, '')) || 0);
+    const updatedGroups = groups.map((g) => {
+      if (g.id !== activeGroup.id) return g;
+      if (parsed <= 0) {
+        const { cashBalance: _cb, cashSyncedAt: _cs, ...rest } = g;
+        return rest;
+      }
+      return {
+        ...g,
+        cashBalance: parsed
+      };
+    });
+    setGroups(updatedGroups);
+    setEditingCash(false);
+    saveGroupsToServer(updatedGroups, activeGroupId);
+  };
+
+  // 자금 용도 이름 일괄 변경 (같은 용도의 모든 계좌에 적용)
+  const handleSaveRenameOwner = (oldLabel: string) => {
+    const nextLabel = renamingOwnerInput.trim();
+    if (!nextLabel || nextLabel === oldLabel) {
+      setRenamingOwnerLabel(null);
+      return;
+    }
+    const updatedGroups = groups.map((g) => {
+      if (getFundOwnerLabel(g.ownerType, g.ownerLabel) !== oldLabel) return g;
+      return {
+        ...g,
+        ownerLabel: nextLabel
+      };
+    });
+    setGroups(updatedGroups);
+    if (selectedOwnerFilter === oldLabel) {
+      setSelectedOwnerFilter(nextLabel);
+    }
+    setRenamingOwnerLabel(null);
+    saveGroupsToServer(updatedGroups, activeGroupId);
   };
 
   // 새 계좌(그룹) 생성
@@ -455,6 +510,7 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
         ? g.includeInTaxLimit
         : isDefaultTaxLimitIncluded(oType, aType)
     );
+    setEditGroupCash(g.cashBalance != null && g.cashBalance > 0 ? String(g.cashBalance) : '');
     setShowNewGroupForm(false);
   };
 
@@ -466,19 +522,30 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
       editGroupBroker === '__CUSTOM__'
         ? editGroupCustomBroker.trim() || '미지정'
         : editGroupBroker;
-    const updatedGroups = groups.map((g) =>
-      g.id === editingGroupId
-        ? {
-            ...g,
-            name: editGroupName.trim(),
-            broker: resolvedBroker,
-            accountType: editGroupAccountType,
-            ownerType: editGroupOwnerType,
-            ownerLabel: editGroupOwnerType === 'OTHER' ? editGroupOwnerLabel.trim() : '',
-            includeInTaxLimit: editGroupIncludeInTaxLimit
-          }
-        : g
-    );
+    const parsedCash = Math.max(0, Number(String(editGroupCash).replace(/,/g, '')) || 0);
+    const updatedGroups = groups.map((g) => {
+      if (g.id !== editingGroupId) return g;
+      const resolvedOwnerLabel =
+        editGroupOwnerType === 'OTHER'
+          ? editGroupOwnerLabel.trim()
+          : (g.ownerType || 'SELF') === editGroupOwnerType
+          ? g.ownerLabel || ''
+          : '';
+      const base = {
+        ...g,
+        name: editGroupName.trim(),
+        broker: resolvedBroker,
+        accountType: editGroupAccountType,
+        ownerType: editGroupOwnerType,
+        ownerLabel: resolvedOwnerLabel,
+        includeInTaxLimit: editGroupIncludeInTaxLimit
+      };
+      if (parsedCash > 0) {
+        return { ...base, cashBalance: parsedCash };
+      }
+      const { cashBalance: _cb, cashSyncedAt: _cs, ...rest } = base;
+      return rest;
+    });
     setGroups(updatedGroups);
     setEditingGroupId(null);
     saveGroupsToServer(updatedGroups, activeGroupId);
@@ -817,13 +884,55 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                         key={section.label}
                         className="flex flex-wrap items-center gap-2 py-1.5 border-b border-slate-100 last:border-b-0"
                       >
-                        <span
-                          className={`inline-flex items-center justify-center min-w-[96px] px-2.5 py-1.5 rounded-lg border text-xs font-bold shrink-0 ${getFundOwnerBadgeClass(
-                            section.ownerType
-                          )}`}
-                        >
-                          {section.label}
-                        </span>
+                        {renamingOwnerLabel === section.label ? (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              handleSaveRenameOwner(section.label);
+                            }}
+                            className="inline-flex items-center gap-1 shrink-0"
+                          >
+                            <input
+                              type="text"
+                              value={renamingOwnerInput}
+                              onChange={(e) => setRenamingOwnerInput(e.target.value)}
+                              className="w-28 px-2 py-1 text-xs font-bold border border-indigo-400 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                              autoFocus
+                            />
+                            <button
+                              type="submit"
+                              className="px-2 py-1 text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-md"
+                            >
+                              저장
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setRenamingOwnerLabel(null)}
+                              className="px-1.5 py-1 text-[11px] font-semibold text-slate-500 hover:text-slate-800"
+                            >
+                              취소
+                            </button>
+                          </form>
+                        ) : (
+                          <div
+                            className={`inline-flex items-center justify-between gap-1.5 min-w-[96px] px-2.5 py-1.5 rounded-lg border text-xs font-bold shrink-0 ${getFundOwnerBadgeClass(
+                              section.ownerType
+                            )}`}
+                          >
+                            <span>{section.label}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRenamingOwnerLabel(section.label);
+                                setRenamingOwnerInput(section.label);
+                              }}
+                              className="opacity-55 hover:opacity-100 transition-opacity p-0.5 rounded"
+                              title={`'${section.label}' 용도 이름 변경`}
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
 
                         <div className="flex flex-wrap items-center gap-2">
                           {sortedGroups.map((g) => {
@@ -1182,6 +1291,18 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
               className="flex-1 min-w-[160px] px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
               autoFocus
             />
+            <div className="inline-flex items-center gap-1">
+              <span className="text-[11px] font-semibold text-slate-500">예수금:</span>
+              <input
+                type="number"
+                step={groups.find((g) => g.id === editingGroupId)?.market === 'US' ? '0.01' : '1'}
+                min="0"
+                value={editGroupCash}
+                onChange={(e) => setEditGroupCash(e.target.value)}
+                placeholder="0"
+                className="w-28 px-2.5 py-1.5 text-xs text-right border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
             <button
               type="submit"
               className="px-3.5 py-1.5 bg-emerald-600 text-white text-xs font-semibold rounded-lg hover:bg-emerald-700"
@@ -1699,54 +1820,140 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                 })()
               ) : null}
 
-              {/* 예수금 항목 (OpenAPI 동기화 또는 예수금이 설정된 계좌) */}
-              {activeGroup?.cashBalance != null &&
-                (activeGroup.cashBalance > 0 || Boolean(activeGroup.cashSyncedAt)) && (() => {
-                  const cashVal = Number(activeGroup.cashBalance || 0);
-                  const totalWithCash = (result?.totalInvestment || 0) + cashVal;
-                  const cashWeight = totalWithCash > 0 ? (cashVal / totalWithCash) * 100 : 0;
+              {/* 예수금 항목 (모든 계좌에서 직접 수정·초기화 가능) */}
+              {activeGroup && (() => {
+                const cashVal = Number(activeGroup.cashBalance || 0);
+                const hasCashRow = cashVal > 0 || Boolean(activeGroup.cashSyncedAt) || editingCash;
+                if (!hasCashRow) {
                   return (
-                    <tr className="bg-amber-50/40 hover:bg-amber-50/70 transition-colors">
-                      <td className="px-4 py-4 text-center text-xs text-slate-400">-</td>
-                      <td className="px-4 py-4">
-                        <div className="flex items-center gap-2">
-                          <span className="w-2.5 h-2.5 rounded-full flex-shrink-0 bg-amber-400"></span>
-                          <div>
-                            <div className="font-semibold text-slate-900 flex items-center gap-1.5">
-                              <span>예수금</span>
-                              <span className="text-[10px] px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 border border-amber-200 font-bold">
-                                현금
-                              </span>
-                            </div>
-                            <div className="text-xs font-mono text-slate-400">CASH</div>
-                          </div>
-                        </div>
+                    <tr className="bg-slate-50/40 hover:bg-amber-50/40 transition-colors">
+                      <td colSpan={10} className="px-4 py-2.5 text-right">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCashInput('');
+                            setEditingCash(true);
+                          }}
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700 hover:text-amber-800 px-2.5 py-1 rounded-lg border border-dashed border-amber-300 bg-amber-50/50 hover:bg-amber-50 transition-colors"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          예수금 입력 ({activeCurrency})
+                        </button>
                       </td>
-                      <td className="px-4 py-4 text-right text-slate-400">-</td>
-                      <td className="px-4 py-4 text-right text-slate-400">-</td>
-                      <td className="px-4 py-4 text-right font-semibold text-slate-800 whitespace-nowrap">
-                        {formatMoney(cashVal, activeCurrency, true)}
-                      </td>
-                      <td className="px-4 py-4 text-right whitespace-nowrap">
-                        <div className="flex flex-col items-end gap-1">
-                          <span className="text-xs font-bold text-amber-700">
-                            {cashWeight.toFixed(1)}%
-                          </span>
-                          <div className="w-16 h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                            <div
-                              className="h-full rounded-full bg-amber-400"
-                              style={{ width: `${Math.min(cashWeight, 100)}%` }}
-                            ></div>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="px-4 py-4 text-right text-slate-400">-</td>
-                      <td className="px-4 py-4 text-right text-slate-400">-</td>
-                      <td className="px-4 py-4 text-right text-slate-400">-</td>
-                      <td className="px-4 py-4 text-center text-xs text-slate-400">-</td>
                     </tr>
                   );
-                })()}
+                }
+
+                const totalWithCash = (result?.totalInvestment || 0) + cashVal;
+                const cashWeight = totalWithCash > 0 ? (cashVal / totalWithCash) * 100 : 0;
+                return (
+                  <tr className="bg-amber-50/40 hover:bg-amber-50/70 transition-colors">
+                    <td className="px-4 py-4 text-center text-xs text-slate-400">-</td>
+                    <td className="px-4 py-4">
+                      <div className="flex items-center gap-2">
+                        <span className="w-2.5 h-2.5 rounded-full flex-shrink-0 bg-amber-400"></span>
+                        <div>
+                          <div className="font-semibold text-slate-900 flex items-center gap-1.5">
+                            <span>예수금</span>
+                            <span className="text-[10px] px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 border border-amber-200 font-bold">
+                              현금
+                            </span>
+                          </div>
+                          <div className="text-xs font-mono text-slate-400">CASH</div>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="px-4 py-4 text-right text-slate-400">-</td>
+                    <td className="px-4 py-4 text-right text-slate-400">-</td>
+                    <td className="px-4 py-4 text-right font-semibold text-slate-800 whitespace-nowrap">
+                      {editingCash ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            handleSaveInlineCash();
+                          }}
+                          className="inline-flex items-center justify-end gap-1"
+                        >
+                          <input
+                            type="number"
+                            step={activeCurrency === 'USD' ? '0.01' : '1'}
+                            min="0"
+                            value={cashInput}
+                            onChange={(e) => setCashInput(e.target.value)}
+                            className="w-28 px-2 py-1 text-right text-xs font-bold border border-amber-400 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-amber-400"
+                            autoFocus
+                          />
+                          <button
+                            type="submit"
+                            className="px-2 py-1 text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-md"
+                          >
+                            저장
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingCash(false)}
+                            className="px-1.5 py-1 text-[11px] font-semibold text-slate-500 hover:text-slate-800"
+                          >
+                            취소
+                          </button>
+                        </form>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCashInput(cashVal > 0 ? String(cashVal) : '');
+                            setEditingCash(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 hover:text-amber-700 group"
+                          title="클릭하여 예수금 수정"
+                        >
+                          <span>{formatMoney(cashVal, activeCurrency, true)}</span>
+                          <Pencil className="w-3 h-3 text-slate-400 group-hover:text-amber-600" />
+                        </button>
+                      )}
+                    </td>
+                    <td className="px-4 py-4 text-right whitespace-nowrap">
+                      <div className="flex flex-col items-end gap-1">
+                        <span className="text-xs font-bold text-amber-700">
+                          {cashWeight.toFixed(1)}%
+                        </span>
+                        <div className="w-16 h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-amber-400"
+                            style={{ width: `${Math.min(cashWeight, 100)}%` }}
+                          ></div>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="px-4 py-4 text-right text-slate-400">-</td>
+                    <td className="px-4 py-4 text-right text-slate-400">-</td>
+                    <td className="px-4 py-4 text-right text-slate-400">-</td>
+                    <td className="px-4 py-4 text-center whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCashInput(cashVal > 0 ? String(cashVal) : '');
+                            setEditingCash(true);
+                          }}
+                          className="p-1.5 text-slate-400 hover:text-amber-600 hover:bg-amber-50 rounded-lg transition-colors"
+                          title="예수금 수정"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSaveInlineCash(0)}
+                          className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors"
+                          title="예수금 초기화 (0원)"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })()}
 
               {(!result || !result.items || result.items.length === 0) &&
                 !(

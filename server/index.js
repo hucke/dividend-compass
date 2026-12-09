@@ -552,7 +552,7 @@ app.post('/api/portfolio/simulate', async (req, res) => {
 });
 
 function getOwnerLabel(ownerType, ownerLabel) {
-  if (ownerType === 'OTHER' && ownerLabel && ownerLabel.trim()) return ownerLabel.trim();
+  if (ownerLabel && ownerLabel.trim()) return ownerLabel.trim();
   switch (ownerType) {
     case 'GROUP':
       return '모임 자금';

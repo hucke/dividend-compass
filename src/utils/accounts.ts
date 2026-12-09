@@ -45,7 +45,7 @@ export function getAccountTypeBadgeClass(accountType?: AccountType): string {
 }
 
 export function getFundOwnerLabel(ownerType?: FundOwnerType, ownerLabel?: string): string {
-  if (ownerType === 'OTHER' && ownerLabel?.trim()) {
+  if (ownerLabel?.trim()) {
     return ownerLabel.trim();
   }
   const found = FUND_OWNER_OPTIONS.find((opt) => opt.value === ownerType);

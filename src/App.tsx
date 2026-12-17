@@ -11,6 +11,7 @@ import { DividendSimulator } from './components/DividendSimulator';
 import { PortfolioOverviewPage } from './components/PortfolioOverviewPage';
 import { InvestmentOverviewPage } from './components/InvestmentOverviewPage';
 import { DividendCalendarView } from './components/DividendCalendarView';
+import { BrokerApiManagePage } from './components/BrokerApiManagePage';
 import { GeminiChatDrawer } from './components/GeminiChatDrawer';
 import { StockDividendData } from './types';
 import { TrendingUp, AlertCircle } from 'lucide-react';
@@ -117,6 +118,9 @@ export const App: React.FC = () => {
             onSelectStock={handleSelectStock}
           />
         )}
+
+        {/* 탭: 증권사 OpenAPI 관리 */}
+        {activeTab === 'api' && <BrokerApiManagePage />}
 
         {/* 탭 3: 개별 종목 배당 상세 */}
         {activeTab === 'detail' && (

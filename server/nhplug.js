@@ -46,70 +46,255 @@ function readConfig() {
   return {};
 }
 
-export function getNhPlugCredentials() {
+function writeConfig(cfg) {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  cfg.updatedAt = new Date().toISOString();
+  fs.writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2), 'utf-8');
+}
+
+function maskKey(appKey) {
+  const k = String(appKey || '').trim();
+  if (!k) return '';
+  if (k.length <= 8) return `${k.slice(0, 2)}****`;
+  return `${k.slice(0, 4)}****${k.slice(-4)}`;
+}
+
+function loadRawNhProfiles() {
+  const cfg = readConfig();
+  const profiles = [];
+
+  if (Array.isArray(cfg.nhplugProfiles)) {
+    for (const p of cfg.nhplugProfiles) {
+      if (p && p.id && p.appKey && p.appSecret) {
+        profiles.push({
+          id: String(p.id),
+          label: String(p.label || '나무증권 키').trim(),
+          appKey: String(p.appKey).trim(),
+          appSecret: String(p.appSecret).trim(),
+          env: p.env === 'mock' ? 'mock' : 'live',
+          source: 'config',
+          createdAt: p.createdAt || '',
+          updatedAt: p.updatedAt || ''
+        });
+      }
+    }
+  }
+
+  const legacyKey = (cfg.nhplugAppKey || '').trim();
+  const legacySecret = (cfg.nhplugAppSecret || '').trim();
+  if (legacyKey && legacySecret && !profiles.some((p) => p.appKey === legacyKey)) {
+    profiles.unshift({
+      id: 'nhplug-legacy',
+      label: '나무증권 기본 키',
+      appKey: legacyKey,
+      appSecret: legacySecret,
+      env: cfg.nhplugEnv === 'mock' ? 'mock' : 'live',
+      source: 'config',
+      createdAt: cfg.updatedAt || '',
+      updatedAt: cfg.updatedAt || ''
+    });
+  }
+
   const envKey = (process.env.NHPLUG_APP_KEY || '').trim();
   const envSecret = (process.env.NHPLUG_APP_SECRET || '').trim();
   const envMode = (process.env.NHPLUG_ENV || '').trim().toLowerCase() === 'mock' ? 'mock' : 'live';
-
-  if (envKey && envSecret) {
-    return { appKey: envKey, appSecret: envSecret, env: envMode, source: 'env' };
+  if (envKey && envSecret && !profiles.some((p) => p.appKey === envKey)) {
+    profiles.unshift({
+      id: 'nhplug-env',
+      label: '나무증권 환경변수(.env)',
+      appKey: envKey,
+      appSecret: envSecret,
+      env: envMode,
+      source: 'env',
+      createdAt: '',
+      updatedAt: ''
+    });
   }
 
-  const cfg = readConfig();
-  const appKey = (cfg.nhplugAppKey || '').trim();
-  const appSecret = (cfg.nhplugAppSecret || '').trim();
-  const env = cfg.nhplugEnv === 'mock' ? 'mock' : 'live';
-
-  return { appKey, appSecret, env, source: 'config' };
+  return profiles;
 }
 
-export function saveNhPlugCredentials({ appKey, appSecret, env = 'live' }) {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  const cfg = readConfig();
-  cfg.nhplugAppKey = (appKey || '').trim();
-  cfg.nhplugAppSecret = (appSecret || '').trim();
-  cfg.nhplugEnv = env === 'mock' ? 'mock' : 'live';
-  cfg.updatedAt = new Date().toISOString();
-  fs.writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2), 'utf-8');
-  clearNhTokenCache();
-  return { configured: Boolean(cfg.nhplugAppKey && cfg.nhplugAppSecret), env: cfg.nhplugEnv };
+export function listNhPlugProfiles() {
+  return loadRawNhProfiles().map((p) => ({
+    id: p.id,
+    label: p.label,
+    env: p.env,
+    maskedKey: maskKey(p.appKey),
+    source: p.source
+  }));
 }
 
-export function deleteNhPlugCredentials() {
-  const cfg = readConfig();
-  delete cfg.nhplugAppKey;
-  delete cfg.nhplugAppSecret;
-  delete cfg.nhplugEnv;
-  cfg.updatedAt = new Date().toISOString();
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+export function getNhPlugCredentials(profileId) {
+  const profiles = loadRawNhProfiles();
+  if (profiles.length === 0) {
+    return { id: '', label: '', appKey: '', appSecret: '', env: 'live', source: 'config' };
   }
-  fs.writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2), 'utf-8');
-  clearNhTokenCache();
+  if (profileId) {
+    const found = profiles.find((p) => p.id === String(profileId));
+    if (found) return found;
+  }
+  return profiles[0];
+}
+
+export function saveNhPlugProfile({ id, label, appKey, appSecret, env = 'live' }) {
+  const cfg = readConfig();
+  let list = Array.isArray(cfg.nhplugProfiles) ? [...cfg.nhplugProfiles] : [];
+
+  if (cfg.nhplugAppKey && cfg.nhplugAppSecret) {
+    if (!list.some((p) => p.appKey === cfg.nhplugAppKey)) {
+      list.unshift({
+        id: 'nhplug-legacy',
+        label: '나무증권 기본 키',
+        appKey: cfg.nhplugAppKey.trim(),
+        appSecret: cfg.nhplugAppSecret.trim(),
+        env: cfg.nhplugEnv === 'mock' ? 'mock' : 'live',
+        createdAt: cfg.updatedAt || new Date().toISOString(),
+        updatedAt: cfg.updatedAt || new Date().toISOString()
+      });
+    }
+    delete cfg.nhplugAppKey;
+    delete cfg.nhplugAppSecret;
+    delete cfg.nhplugEnv;
+  }
+
+  const cleanKey = (appKey || '').trim();
+  const cleanSecret = (appSecret || '').trim();
+  const cleanEnv = env === 'mock' ? 'mock' : 'live';
+  const now = new Date().toISOString();
+
+  let savedProfile;
+  if (id && list.some((p) => p.id === id)) {
+    list = list.map((p) => {
+      if (p.id !== id) return p;
+      const oldScope = getScopeHash(p.appKey, BASE_URLS[p.env] || BASE_URLS.live);
+      clearNhTokenCache(oldScope);
+      savedProfile = {
+        ...p,
+        label: (label || '').trim() || p.label || '나무증권 키',
+        appKey: cleanKey || p.appKey,
+        appSecret: cleanSecret || p.appSecret,
+        env: cleanEnv,
+        updatedAt: now
+      };
+      return savedProfile;
+    });
+  } else {
+    if (!cleanKey || !cleanSecret) {
+      throw new Error('App Key와 App Secret을 모두 입력하세요.');
+    }
+    const newId = `nhplug-${Date.now()}`;
+    savedProfile = {
+      id: newId,
+      label: (label || '').trim() || `나무증권 키 ${list.length + 1}`,
+      appKey: cleanKey,
+      appSecret: cleanSecret,
+      env: cleanEnv,
+      createdAt: now,
+      updatedAt: now
+    };
+    list.push(savedProfile);
+  }
+
+  cfg.nhplugProfiles = list;
+  writeConfig(cfg);
+  clearNhTokenCache(getScopeHash(savedProfile.appKey, BASE_URLS[savedProfile.env] || BASE_URLS.live));
+
+  return {
+    configured: list.length > 0,
+    env: savedProfile.env,
+    profile: {
+      id: savedProfile.id,
+      label: savedProfile.label,
+      env: savedProfile.env,
+      maskedKey: maskKey(savedProfile.appKey),
+      source: 'config'
+    },
+    profiles: listNhPlugProfiles()
+  };
+}
+
+export function deleteNhPlugProfile(profileId) {
+  const cfg = readConfig();
+  const list = Array.isArray(cfg.nhplugProfiles) ? [...cfg.nhplugProfiles] : [];
+
+  if (!profileId) {
+    delete cfg.nhplugAppKey;
+    delete cfg.nhplugAppSecret;
+    delete cfg.nhplugEnv;
+    cfg.nhplugProfiles = [];
+    writeConfig(cfg);
+    clearNhTokenCache();
+    return listNhPlugProfiles();
+  }
+
+  if (profileId === 'nhplug-legacy') {
+    delete cfg.nhplugAppKey;
+    delete cfg.nhplugAppSecret;
+    delete cfg.nhplugEnv;
+  }
+
+  const target = list.find((p) => p.id === profileId);
+  if (target) {
+    clearNhTokenCache(getScopeHash(target.appKey, BASE_URLS[target.env] || BASE_URLS.live));
+  }
+
+  cfg.nhplugProfiles = list.filter((p) => p.id !== profileId);
+  writeConfig(cfg);
+  return listNhPlugProfiles();
+}
+
+export function saveNhPlugCredentials({ id, label, appKey, appSecret, env = 'live' }) {
+  return saveNhPlugProfile({ id, label, appKey, appSecret, env });
+}
+
+export function deleteNhPlugCredentials(profileId) {
+  return deleteNhPlugProfile(profileId);
 }
 
 function getScopeHash(appKey, baseUrl) {
   return crypto.createHash('sha256').update(`${appKey}|${baseUrl}`).digest('hex').slice(0, 12);
 }
 
-export function clearNhTokenCache() {
+function readAllNhTokenCache() {
   try {
-    if (fs.existsSync(TOKEN_CACHE_FILE)) {
-      fs.unlinkSync(TOKEN_CACHE_FILE);
+    if (!fs.existsSync(TOKEN_CACHE_FILE)) return {};
+    const parsed = JSON.parse(fs.readFileSync(TOKEN_CACHE_FILE, 'utf-8'));
+    if (parsed && typeof parsed.scope === 'string' && parsed.token) {
+      return { [parsed.scope]: { token: parsed.token, exp: parsed.exp } };
+    }
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function clearNhTokenCache(scope) {
+  try {
+    if (!scope) {
+      if (fs.existsSync(TOKEN_CACHE_FILE)) {
+        fs.unlinkSync(TOKEN_CACHE_FILE);
+      }
+      return;
+    }
+    const all = readAllNhTokenCache();
+    if (all[scope]) {
+      delete all[scope];
+      if (!fs.existsSync(DATA_DIR)) {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+      }
+      fs.writeFileSync(TOKEN_CACHE_FILE, JSON.stringify(all, null, 2), 'utf-8');
     }
   } catch {}
 }
 
 function readTokenCache(scope) {
-  try {
-    if (!fs.existsSync(TOKEN_CACHE_FILE)) return null;
-    const data = JSON.parse(fs.readFileSync(TOKEN_CACHE_FILE, 'utf-8'));
-    if (data && data.scope === scope && data.token && data.exp > Date.now() + 30_000) {
-      return data.token;
-    }
-  } catch {}
+  const all = readAllNhTokenCache();
+  const entry = all[scope];
+  if (entry && entry.token && entry.exp > Date.now() + 30_000) {
+    return entry.token;
+  }
   return null;
 }
 
@@ -118,23 +303,20 @@ function writeTokenCache(scope, token, expiresInSec = 86400) {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
-    fs.writeFileSync(
-      TOKEN_CACHE_FILE,
-      JSON.stringify({
-        scope,
-        token,
-        exp: Date.now() + Number(expiresInSec || 86400) * 1000
-      }),
-      'utf-8'
-    );
+    const all = readAllNhTokenCache();
+    all[scope] = {
+      token,
+      exp: Date.now() + Number(expiresInSec || 86400) * 1000
+    };
+    fs.writeFileSync(TOKEN_CACHE_FILE, JSON.stringify(all, null, 2), 'utf-8');
   } catch {}
 }
 
 /**
- * NH PLUG OAuth2 토큰 발급 (24시간 캐시 재사용)
+ * NH PLUG OAuth2 토큰 발급 (프로필별 24시간 캐시 재사용)
  */
-async function getNhToken(force = false) {
-  const { appKey, appSecret, env } = getNhPlugCredentials();
+async function getNhToken(force = false, profileId) {
+  const { appKey, appSecret, env } = getNhPlugCredentials(profileId);
   if (!appKey || !appSecret) {
     throw new Error('나무증권(NH PLUG) App Key와 App Secret을 먼저 설정해주세요.');
   }
@@ -143,7 +325,7 @@ async function getNhToken(force = false) {
 
   if (!force) {
     const cached = readTokenCache(scope);
-    if (cached) return { token: cached, baseUrl, env };
+    if (cached) return { token: cached, baseUrl, env, scope };
   }
 
   const res = await axios.post(
@@ -170,13 +352,13 @@ async function getNhToken(force = false) {
   }
 
   writeTokenCache(scope, token, res.data?.expires_in || 86400);
-  return { token, baseUrl, env };
+  return { token, baseUrl, env, scope };
 }
 
 /**
  * NH PLUG 공용 REST 호출 (조회 전용 화이트리스트 가드 적용, 401 시 1회 토큰 재발급)
  */
-async function callNhPlug(apiPath, input0 = {}) {
+async function callNhPlug(apiPath, input0 = {}, profileId) {
   const normalizedPath = String(apiPath || '').trim();
   if (BLOCKED_TRADE_PATTERN.test(normalizedPath) || !ALLOWED_READ_ONLY_PATHS.has(normalizedPath)) {
     throw new Error(
@@ -185,7 +367,7 @@ async function callNhPlug(apiPath, input0 = {}) {
   }
 
   for (let attempt = 0; attempt < 2; attempt++) {
-    const { token, baseUrl } = await getNhToken(attempt === 1);
+    const { token, baseUrl, scope } = await getNhToken(attempt === 1, profileId);
     try {
       const res = await axios.post(
         `${baseUrl}${apiPath}`,
@@ -203,7 +385,7 @@ async function callNhPlug(apiPath, input0 = {}) {
       const status = err.response?.status;
       const bodyText = JSON.stringify(err.response?.data || {});
       if (attempt === 0 && (status === 401 || /유효하지\s*않은\s*token/i.test(bodyText))) {
-        clearNhTokenCache();
+        clearNhTokenCache(scope);
         continue;
       }
       const msg =
@@ -219,9 +401,9 @@ async function callNhPlug(apiPath, input0 = {}) {
 /**
  * 계좌 목록 조회 (POST /n2/acctinfo)
  */
-export async function listNhAccounts() {
-  const { env } = getNhPlugCredentials();
-  const data = await callNhPlug('/n2/acctinfo', {});
+export async function listNhAccounts(profileId) {
+  const { env } = getNhPlugCredentials(profileId);
+  const data = await callNhPlug('/n2/acctinfo', {}, profileId);
   const list = Array.isArray(data?.Output_0) ? data.Output_0 : [];
 
   return list.map((a) => {
@@ -359,5 +541,32 @@ export async function fetchNhUsBalance(acctNo) {
     },
     rspMsg: data?.rsp_msg || '',
     items: resolvedItems
+  };
+}
+
+/**
+ * 나무증권(NH PLUG) OpenAPI 연결 테스트 (토큰 강제 재발급 + 계좌 목록 조회)
+ */
+export async function testNhPlugConnection(profileId) {
+  const startedAt = Date.now();
+  const cred = getNhPlugCredentials(profileId);
+  if (!cred.appKey || !cred.appSecret) {
+    throw new Error('등록된 나무증권(NH PLUG) App Key / App Secret이 없습니다.');
+  }
+  const baseUrl = BASE_URLS[cred.env] || BASE_URLS.live;
+  clearNhTokenCache(getScopeHash(cred.appKey, baseUrl));
+  await getNhToken(true, cred.id);
+  const accounts = await listNhAccounts(cred.id);
+  return {
+    ok: true,
+    profileId: cred.id,
+    label: cred.label,
+    env: cred.env,
+    latencyMs: Date.now() - startedAt,
+    accountCount: accounts.length,
+    usableCount: accounts.filter((a) => a.usable).length,
+    accounts,
+    message: `토큰 발급 및 계좌 조회 정상 (총 ${accounts.length}개 계좌)`,
+    testedAt: new Date().toISOString()
   };
 }

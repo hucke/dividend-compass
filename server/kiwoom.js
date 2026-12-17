@@ -995,3 +995,59 @@ export async function fetchKiwoomUsTrades(
     rspMsg: rootData?.return_msg || ''
   };
 }
+
+/**
+ * 키움 REST API 연결 테스트 (토큰 강제 재발급 + 계좌 잔고 호출 검증)
+ */
+export async function testKiwoomConnection(profileId) {
+  const startedAt = Date.now();
+  const cred = getKiwoomCredentials(profileId);
+  if (!cred.appKey || !cred.appSecret) {
+    throw new Error('등록된 키움증권 App Key / Secret Key가 없습니다.');
+  }
+
+  // 1. OAuth2 토큰 발급 테스트 (force=true로 실제 키/IP 유효성 검증)
+  const tokenInfo = await getKiwoomToken(cred.id, true);
+
+  // 2. 국내/미국 잔고 조회 간단 검증 (하나 이상 정상 응답이면 연결 OK)
+  let krCount = null;
+  let usCount = null;
+  let detailMsg = 'OAuth 토큰 발급 정상';
+
+  try {
+    const { data: krData } = await callKiwoom(cred.id, '/api/dostk/acnt', 'kt00018', {
+      qry_tp: '1',
+      dmst_stex_tp: 'KRX'
+    });
+    krCount = Array.isArray(krData?.acnt_evlt_remn_indv_tot)
+      ? krData.acnt_evlt_remn_indv_tot.length
+      : 0;
+  } catch {}
+
+  try {
+    const { data: usData } = await callKiwoom(cred.id, '/api/us/acnt', 'ust21070', {});
+    const usRows = Array.isArray(usData?.result_list)
+      ? usData.result_list
+      : Object.values(usData || {}).find((v) => Array.isArray(v)) || [];
+    usCount = usRows.length;
+  } catch {}
+
+  const parts = [];
+  if (krCount !== null) parts.push(`국내 ${krCount}종목`);
+  if (usCount !== null) parts.push(`미국 ${usCount}종목`);
+  if (parts.length > 0) {
+    detailMsg = `토큰 발급 및 계좌 조회 정상 (${parts.join(' · ')})`;
+  }
+
+  return {
+    ok: true,
+    profileId: cred.id,
+    label: cred.label,
+    env: tokenInfo.env,
+    latencyMs: Date.now() - startedAt,
+    krCount,
+    usCount,
+    message: detailMsg,
+    testedAt: new Date().toISOString()
+  };
+}

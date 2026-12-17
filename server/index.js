@@ -22,12 +22,16 @@ import {
   chatWithPortfolioGemini
 } from './gemini.js';
 import {
+  listNhPlugProfiles,
   getNhPlugCredentials,
   saveNhPlugCredentials,
+  saveNhPlugProfile,
   deleteNhPlugCredentials,
+  deleteNhPlugProfile,
   listNhAccounts,
   fetchNhKrBalance,
-  fetchNhUsBalance
+  fetchNhUsBalance,
+  testNhPlugConnection
 } from './nhplug.js';
 import {
   listKiwoomProfiles,
@@ -36,8 +40,18 @@ import {
   deleteKiwoomProfile,
   fetchKiwoomKrBalance,
   fetchKiwoomUsBalance,
-  fetchKiwoomUsTrades
+  fetchKiwoomUsTrades,
+  testKiwoomConnection
 } from './kiwoom.js';
+import {
+  listKbSecProfiles,
+  getKbSecCredentials,
+  saveKbSecProfile,
+  deleteKbSecProfile,
+  revokeKbSecToken,
+  fetchKbKrBalance,
+  fetchKbUsBalance
+} from './kbsec.js';
 import {
   listSnapshots,
   saveSnapshot,
@@ -45,6 +59,12 @@ import {
   updateSnapshotLabel,
   deleteSnapshot
 } from './snapshots.js';
+import {
+  listCustomBrokers,
+  saveCustomBroker,
+  deleteCustomBroker,
+  testCustomBrokerConnection
+} from './brokers.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1667,25 +1687,46 @@ app.get('/api/portfolio/calendar', async (req, res) => {
 // --- NH투자증권(나무증권) PLUG OpenAPI 연동 엔드포인트 ---
 
 app.get('/api/nhplug/status', (req, res) => {
-  const { appKey, appSecret, env, source } = getNhPlugCredentials();
-  const maskedKey = appKey
-    ? `${appKey.slice(0, 4)}****${appKey.slice(-4)}`
-    : '';
+  const profiles = listNhPlugProfiles();
+  const first = profiles[0];
   res.json({
-    configured: Boolean(appKey && appSecret),
-    env,
-    source,
-    maskedKey
+    configured: profiles.length > 0,
+    profiles,
+    env: first?.env || 'live',
+    source: first?.source || 'config',
+    maskedKey: first?.maskedKey || ''
   });
 });
 
-app.post('/api/nhplug/credentials', (req, res) => {
-  const { appKey, appSecret, env = 'live' } = req.body;
-  if (!appKey || !appKey.trim() || !appSecret || !appSecret.trim()) {
+app.post('/api/nhplug/profiles', (req, res) => {
+  const { id, label, appKey, appSecret, env = 'live' } = req.body || {};
+  if (!id && (!appKey || !appKey.trim() || !appSecret || !appSecret.trim())) {
     return res.status(400).json({ error: 'App Key와 App Secret을 모두 입력하세요.' });
   }
   try {
-    const saved = saveNhPlugCredentials({ appKey, appSecret, env });
+    const saved = saveNhPlugProfile({ id, label, appKey, appSecret, env });
+    res.json({ status: 'ok', ...saved });
+  } catch (err) {
+    res.status(400).json({ error: err.message || '나무증권 API 키 저장 실패' });
+  }
+});
+
+app.delete('/api/nhplug/profiles/:id', (req, res) => {
+  try {
+    const profiles = deleteNhPlugProfile(req.params.id);
+    res.json({ status: 'ok', configured: profiles.length > 0, profiles });
+  } catch (err) {
+    res.status(500).json({ error: err.message || '나무증권 API 키 삭제 실패' });
+  }
+});
+
+app.post('/api/nhplug/credentials', (req, res) => {
+  const { id, label, appKey, appSecret, env = 'live' } = req.body || {};
+  if (!id && (!appKey || !appKey.trim() || !appSecret || !appSecret.trim())) {
+    return res.status(400).json({ error: 'App Key와 App Secret을 모두 입력하세요.' });
+  }
+  try {
+    const saved = saveNhPlugCredentials({ id, label, appKey, appSecret, env });
     res.json({ status: 'ok', ...saved });
   } catch (err) {
     res.status(500).json({ error: err.message || '나무증권 API 키 저장 실패' });
@@ -1694,8 +1735,8 @@ app.post('/api/nhplug/credentials', (req, res) => {
 
 app.delete('/api/nhplug/credentials', (req, res) => {
   try {
-    deleteNhPlugCredentials();
-    res.json({ status: 'ok', configured: false });
+    const profiles = deleteNhPlugCredentials();
+    res.json({ status: 'ok', configured: profiles.length > 0, profiles });
   } catch (err) {
     res.status(500).json({ error: err.message || '나무증권 API 키 삭제 실패' });
   }
@@ -1703,11 +1744,22 @@ app.delete('/api/nhplug/credentials', (req, res) => {
 
 app.get('/api/nhplug/accounts', async (req, res) => {
   try {
-    const accounts = await listNhAccounts();
+    const accounts = await listNhAccounts(req.query.profileId);
     res.json({ accounts });
   } catch (err) {
     console.error('NHPLUG accounts error:', err.message);
     res.status(400).json({ error: err.message || '나무증권 계좌 목록 조회 실패' });
+  }
+});
+
+app.post('/api/nhplug/test', async (req, res) => {
+  const { profileId } = req.body || {};
+  try {
+    const result = await testNhPlugConnection(profileId);
+    res.json(result);
+  } catch (err) {
+    console.error('NHPLUG test error:', err.message);
+    res.status(400).json({ ok: false, error: err.message || '나무증권 연결 테스트 실패' });
   }
 });
 
@@ -1860,6 +1912,17 @@ app.delete('/api/kiwoom/profiles/:id', (req, res) => {
   }
 });
 
+app.post('/api/kiwoom/test', async (req, res) => {
+  const { profileId } = req.body || {};
+  try {
+    const result = await testKiwoomConnection(profileId);
+    res.json(result);
+  } catch (err) {
+    console.error('KIWOOM test error:', err.message);
+    res.status(400).json({ ok: false, error: err.message || '키움증권 연결 테스트 실패' });
+  }
+});
+
 // 레거시 단일 키 엔드포인트 호환
 app.post('/api/kiwoom/credentials', (req, res) => {
   const { id, label, appKey, appSecret, env = 'live' } = req.body || {};
@@ -1897,27 +1960,55 @@ app.post('/api/kiwoom/balance', async (req, res) => {
   }
 });
 
-// 키움 미국주식 기간별 거래내역(ust21100) 및 기실현 손익 조회
+// 키움 미국주식 기간별 거래내역(ust21100) 및 기실현 손익 조회 (profileId='ALL' 또는 미지정 시 연동된 모든 키움 계좌 일괄 조회)
 app.post('/api/kiwoom/us-trades', async (req, res) => {
-  const { profileId, year, startDate, endDate } = req.body || {};
+  const { profileId = 'ALL', year, startDate, endDate } = req.body || {};
   try {
     const fxInfo = await getUsdKrwRate();
     const exchangeRate = fxInfo.rate || 1350;
 
-    // 포트폴리오에 저장된 미국주식 평균매수가를 티커별 폴백 취득원가로 전달
+    const allProfiles = listKiwoomProfiles();
+    if (allProfiles.length === 0) {
+      return res.status(400).json({ error: '등록된 키움증권 API 키가 없습니다.' });
+    }
+
+    const targetProfiles =
+      !profileId || profileId === 'ALL'
+        ? allProfiles
+        : allProfiles.filter((p) => p.id === profileId);
+
+    if (targetProfiles.length === 0) {
+      return res.status(404).json({ error: '선택한 키움증권 계좌 프로필을 찾을 수 없습니다.' });
+    }
+
     const { groups } = loadPortfolioGroups();
-    const avgCostByCode = {};
-    for (const g of groups) {
-      if (g.market !== 'US') continue;
-      if (profileId && g.kiwoomProfileId && g.kiwoomProfileId !== profileId) continue;
-      for (const item of g.items || []) {
-        const ticker = String(item.code || '').split('.')[0].toUpperCase();
-        const price = Number(item.purchasePrice || 0);
-        if (ticker && price > 0 && !avgCostByCode[ticker]) {
-          avgCostByCode[ticker] = price;
+    const buildAvgCostMap = (pid) => {
+      const map = {};
+      // 1순위: 해당 프로필에 직접 연결된 미국 계좌의 평균매수가
+      for (const g of groups) {
+        if (g.market !== 'US') continue;
+        if (g.kiwoomProfileId !== pid) continue;
+        for (const item of g.items || []) {
+          const ticker = String(item.code || '').split('.')[0].toUpperCase();
+          const price = Number(item.purchasePrice || 0);
+          if (ticker && price > 0 && !map[ticker]) {
+            map[ticker] = price;
+          }
         }
       }
-    }
+      // 2순위: 타 미국 계좌 평균매수가 폴백
+      for (const g of groups) {
+        if (g.market !== 'US') continue;
+        for (const item of g.items || []) {
+          const ticker = String(item.code || '').split('.')[0].toUpperCase();
+          const price = Number(item.purchasePrice || 0);
+          if (ticker && price > 0 && !map[ticker]) {
+            map[ticker] = price;
+          }
+        }
+      }
+      return map;
+    };
 
     const nowKst = new Date(Date.now() + 9 * 60 * 60 * 1000);
     const pad = (n) => String(n).padStart(2, '0');
@@ -1929,13 +2020,86 @@ app.post('/api/kiwoom/us-trades', async (req, res) => {
         ? `${targetYear}${pad(nowKst.getUTCMonth() + 1)}${pad(nowKst.getUTCDate())}`
         : `${targetYear}1231`);
 
-    const result = await fetchKiwoomUsTrades(profileId, {
+    const accountSummaries = [];
+    const mergedSellTrades = [];
+    let totalTradeCount = 0;
+    let buyCount = 0;
+    let sellCount = 0;
+    let estimatedRealizedGainKrw = 0;
+    let estimatedRealizedGainUsd = 0;
+    let successCount = 0;
+
+    for (let i = 0; i < targetProfiles.length; i++) {
+      const prof = targetProfiles[i];
+      if (i > 0) {
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      try {
+        const result = await fetchKiwoomUsTrades(prof.id, {
+          startDate: resolvedStart,
+          endDate: resolvedEnd,
+          exchangeRate,
+          avgCostByCode: buildAvgCostMap(prof.id)
+        });
+        successCount += 1;
+        totalTradeCount += result.totalTradeCount || 0;
+        buyCount += result.buyCount || 0;
+        sellCount += result.sellCount || 0;
+        estimatedRealizedGainKrw += result.estimatedRealizedGainKrw || 0;
+        estimatedRealizedGainUsd += result.estimatedRealizedGainUsd || 0;
+
+        for (const t of result.sellTrades || []) {
+          mergedSellTrades.push({
+            ...t,
+            profileId: prof.id,
+            profileLabel: prof.label
+          });
+        }
+
+        accountSummaries.push({
+          profileId: prof.id,
+          profileLabel: prof.label,
+          env: prof.env,
+          maskedKey: prof.maskedKey,
+          buyCount: result.buyCount || 0,
+          sellCount: result.sellCount || 0,
+          estimatedRealizedGainKrw: result.estimatedRealizedGainKrw || 0,
+          estimatedRealizedGainUsd: result.estimatedRealizedGainUsd || 0
+        });
+      } catch (err) {
+        console.error(`KIWOOM us-trades error (${prof.label}):`, err.message);
+        accountSummaries.push({
+          profileId: prof.id,
+          profileLabel: prof.label,
+          env: prof.env,
+          maskedKey: prof.maskedKey,
+          buyCount: 0,
+          sellCount: 0,
+          estimatedRealizedGainKrw: 0,
+          estimatedRealizedGainUsd: 0,
+          error: err.message || '조회 실패'
+        });
+      }
+    }
+
+    if (successCount === 0) {
+      const firstErr = accountSummaries[0]?.error || '키움증권 미국주식 거래내역 조회 실패';
+      return res.status(400).json({ error: firstErr });
+    }
+
+    mergedSellTrades.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+
+    res.json({
       startDate: resolvedStart,
       endDate: resolvedEnd,
-      exchangeRate,
-      avgCostByCode
+      totalTradeCount,
+      buyCount,
+      sellCount,
+      estimatedRealizedGainKrw: Math.round(estimatedRealizedGainKrw),
+      estimatedRealizedGainUsd: Number(estimatedRealizedGainUsd.toFixed(2)),
+      accountSummaries,
+      sellTrades: mergedSellTrades
     });
-    res.json(result);
   } catch (err) {
     console.error('KIWOOM us-trades error:', err.message);
     res.status(400).json({ error: err.message || '키움증권 미국주식 거래내역 조회 실패' });
@@ -2038,6 +2202,203 @@ app.post('/api/kiwoom/sync', async (req, res) => {
   } catch (err) {
     console.error('KIWOOM sync error:', err.message);
     res.status(400).json({ error: err.message || '키움증권 계좌 동기화 실패' });
+  }
+});
+
+// --- KB증권 Open API 연동 엔드포인트 (계좌별 멀티 App Key 지원, 조회 전용) ---
+
+app.get('/api/kbsec/status', (req, res) => {
+  const profiles = listKbSecProfiles();
+  const first = profiles[0];
+  res.json({
+    configured: profiles.length > 0,
+    profiles,
+    baseUrl: first?.baseUrl || 'https://developer.kbsec.com:32484',
+    source: first?.source || 'config',
+    maskedKey: first?.maskedKey || ''
+  });
+});
+
+app.post('/api/kbsec/profiles', (req, res) => {
+  const { id, label, appKey, appSecret, baseUrl } = req.body || {};
+  if (!id && (!appKey || !appKey.trim() || !appSecret || !appSecret.trim())) {
+    return res.status(400).json({ error: 'App Key와 App Secret을 모두 입력하세요.' });
+  }
+  try {
+    const saved = saveKbSecProfile({ id, label, appKey, appSecret, baseUrl });
+    res.json({ status: 'ok', configured: saved.profiles.length > 0, ...saved });
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'KB증권 API 키 저장 실패' });
+  }
+});
+
+app.delete('/api/kbsec/profiles/:id', (req, res) => {
+  try {
+    const profiles = deleteKbSecProfile(req.params.id);
+    res.json({ status: 'ok', configured: profiles.length > 0, profiles });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'KB증권 API 키 삭제 실패' });
+  }
+});
+
+app.post('/api/kbsec/token/revoke', async (req, res) => {
+  const { profileId } = req.body || {};
+  try {
+    const result = await revokeKbSecToken(profileId);
+    res.json({ status: 'ok', ...result });
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'KB증권 토큰 폐기 실패' });
+  }
+});
+
+app.post('/api/kbsec/balance', async (req, res) => {
+  const { profileId, market = 'KR' } = req.body || {};
+  try {
+    const balance =
+      market === 'US'
+        ? await fetchKbUsBalance(profileId)
+        : await fetchKbKrBalance(profileId);
+    res.json(balance);
+  } catch (err) {
+    console.error('KBSEC balance error:', err.message);
+    res.status(400).json({ error: err.message || 'KB증권 잔고 조회 실패' });
+  }
+});
+
+app.post('/api/kbsec/sync', async (req, res) => {
+  const {
+    profileId,
+    market = 'KR',
+    mode = 'new',
+    targetGroupId,
+    groupName,
+    accountType = 'GENERAL',
+    ownerType = 'SELF',
+    ownerLabel = '',
+    includeInTaxLimit
+  } = req.body || {};
+
+  try {
+    const cred = getKbSecCredentials(profileId);
+    const resolvedProfileId = cred.id || profileId || '';
+    const isUs = market === 'US';
+    const balance = isUs
+      ? await fetchKbUsBalance(resolvedProfileId)
+      : await fetchKbKrBalance(resolvedProfileId);
+
+    const syncedItems = (balance.items || []).map((it) => ({
+      code: it.code,
+      name: it.name,
+      quantity: it.quantity,
+      purchasePrice: it.purchasePrice,
+      includedInCalendar: true
+    }));
+
+    const currentData = loadPortfolioGroups();
+    let updatedGroups = [...currentData.groups];
+    let nextActiveId = currentData.activeGroupId;
+
+    const cashBalance = Number(
+      isUs
+        ? balance.summary?.deposit ?? 0
+        : balance.summary?.d2Deposit ?? balance.summary?.deposit ?? 0
+    );
+    const cashSyncedAt = new Date().toISOString();
+
+    if (mode === 'replace' && targetGroupId) {
+      updatedGroups = updatedGroups.map((g) =>
+        g.id === targetGroupId
+          ? {
+              ...g,
+              broker: g.broker && g.broker !== '미지정' ? g.broker : 'KB증권',
+              kbsecLinked: true,
+              kbsecProfileId: resolvedProfileId || g.kbsecProfileId,
+              cashBalance,
+              cashSyncedAt,
+              items: syncedItems
+            }
+          : g
+      );
+      nextActiveId = targetGroupId;
+    } else {
+      const newId = `group-${Date.now()}`;
+      const resolvedTaxLimit =
+        typeof includeInTaxLimit === 'boolean'
+          ? includeInTaxLimit
+          : isDefaultTaxLimitIncluded(ownerType, accountType);
+      const defaultName = cred.label
+        ? `${cred.label} (${isUs ? '미국' : '국내'})`
+        : `KB증권 (${isUs ? '미국' : '국내'})`;
+      const newGroup = {
+        id: newId,
+        name: (groupName || '').trim() || defaultName,
+        broker: 'KB증권',
+        kbsecLinked: true,
+        kbsecProfileId: resolvedProfileId,
+        accountType,
+        ownerType,
+        ownerLabel: ownerType === 'OTHER' ? ownerLabel : '',
+        includeInTaxLimit: resolvedTaxLimit,
+        cashBalance,
+        cashSyncedAt,
+        market: isUs ? 'US' : 'KR',
+        items: syncedItems
+      };
+      updatedGroups.push(newGroup);
+      nextActiveId = newId;
+    }
+
+    savePortfolioGroups({ activeGroupId: nextActiveId, groups: updatedGroups });
+
+    res.json({
+      status: 'ok',
+      activeGroupId: nextActiveId,
+      groups: updatedGroups,
+      syncedCount: syncedItems.length,
+      summary: balance.summary,
+      rspMsg: balance.rspMsg
+    });
+  } catch (err) {
+    console.error('KBSEC sync error:', err.message);
+    res.status(400).json({ error: err.message || 'KB증권 계좌 동기화 실패' });
+  }
+});
+
+// --- 신규·기타 증권사 OpenAPI 키 관리 엔드포인트 ---
+
+app.get('/api/brokers/custom', (req, res) => {
+  try {
+    res.json({ brokers: listCustomBrokers() });
+  } catch (err) {
+    res.status(500).json({ error: err.message || '기타 증권사 API 목록 조회 실패' });
+  }
+});
+
+app.post('/api/brokers/custom', (req, res) => {
+  try {
+    const saved = saveCustomBroker(req.body || {});
+    res.json({ status: 'ok', ...saved });
+  } catch (err) {
+    res.status(400).json({ error: err.message || '증권사 API 키 저장 실패' });
+  }
+});
+
+app.delete('/api/brokers/custom/:id', (req, res) => {
+  try {
+    const brokers = deleteCustomBroker(req.params.id);
+    res.json({ status: 'ok', brokers });
+  } catch (err) {
+    res.status(500).json({ error: err.message || '증권사 API 키 삭제 실패' });
+  }
+});
+
+app.post('/api/brokers/custom/:id/test', async (req, res) => {
+  try {
+    const result = await testCustomBrokerConnection(req.params.id);
+    res.json(result);
+  } catch (err) {
+    console.error('Custom broker test error:', err.message);
+    res.status(400).json({ ok: false, error: err.message || '증권사 연결 테스트 실패' });
   }
 });
 

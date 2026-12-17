@@ -106,6 +106,8 @@ export interface PortfolioGroup {
   nhAcctNo?: string;
   kiwoomLinked?: boolean;
   kiwoomProfileId?: string;
+  kbsecLinked?: boolean;
+  kbsecProfileId?: string;
   market: MarketType;
   items: PortfolioItem[];
 }

@@ -55,6 +55,20 @@ interface KiwoomSellTrade {
   realizedGainUsd: number;
   realizedGainKrw: number;
   calcSource: 'api' | 'trades_avg' | 'portfolio_avg' | 'unknown_cost' | 'estimated';
+  profileId?: string;
+  profileLabel?: string;
+}
+
+interface KiwoomAccountTradeSummary {
+  profileId: string;
+  profileLabel: string;
+  env: 'live' | 'mock';
+  maskedKey: string;
+  buyCount: number;
+  sellCount: number;
+  estimatedRealizedGainKrw: number;
+  estimatedRealizedGainUsd: number;
+  error?: string;
 }
 
 interface KiwoomTradesResult {
@@ -65,6 +79,7 @@ interface KiwoomTradesResult {
   sellCount: number;
   estimatedRealizedGainKrw: number;
   estimatedRealizedGainUsd: number;
+  accountSummaries?: KiwoomAccountTradeSummary[];
   sellTrades: KiwoomSellTrade[];
   rspMsg?: string;
 }
@@ -105,7 +120,7 @@ export const UsCapitalGainsTaxCalculator: React.FC<UsCapitalGainsTaxCalculatorPr
   // 키움증권 REST API 미국주식 거래내역(ust21100) 연동 상태
   const currentYear = new Date().getFullYear();
   const [kiwoomProfiles, setKiwoomProfiles] = useState<KiwoomProfile[]>([]);
-  const [selectedKiwoomProfileId, setSelectedKiwoomProfileId] = useState<string>('');
+  const [selectedKiwoomProfileId, setSelectedKiwoomProfileId] = useState<string>('ALL');
   const [selectedTaxYear, setSelectedTaxYear] = useState<number>(currentYear);
   const [loadingKiwoomTrades, setLoadingKiwoomTrades] = useState<boolean>(false);
   const [kiwoomTradesResult, setKiwoomTradesResult] = useState<KiwoomTradesResult | null>(null);
@@ -123,7 +138,7 @@ export const UsCapitalGainsTaxCalculator: React.FC<UsCapitalGainsTaxCalculatorPr
         setKiwoomProfiles(list);
         if (list.length > 0) {
           setSelectedKiwoomProfileId((prev) =>
-            prev && list.some((p) => p.id === prev) ? prev : list[0].id
+            prev === 'ALL' || (prev && list.some((p) => p.id === prev)) ? prev : 'ALL'
           );
         }
       } catch {}
@@ -132,7 +147,7 @@ export const UsCapitalGainsTaxCalculator: React.FC<UsCapitalGainsTaxCalculatorPr
   }, []);
 
   const handleFetchKiwoomTrades = async () => {
-    if (!selectedKiwoomProfileId) return;
+    if (kiwoomProfiles.length === 0) return;
     setLoadingKiwoomTrades(true);
     setKiwoomError(null);
     setKiwoomNotice(null);
@@ -141,7 +156,7 @@ export const UsCapitalGainsTaxCalculator: React.FC<UsCapitalGainsTaxCalculatorPr
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          profileId: selectedKiwoomProfileId,
+          profileId: selectedKiwoomProfileId || 'ALL',
           year: selectedTaxYear,
         }),
       });
@@ -151,13 +166,14 @@ export const UsCapitalGainsTaxCalculator: React.FC<UsCapitalGainsTaxCalculatorPr
       }
       setKiwoomTradesResult(json);
       setShowSellTradesTable(true);
+      const acctCount = (json.accountSummaries || []).length || 1;
       if (json.sellCount === 0) {
         setKiwoomNotice(
-          `${selectedTaxYear}년 매도 체결 내역이 없습니다. (총 체결 ${json.totalTradeCount}건)`
+          `${selectedTaxYear}년 매도 체결 내역이 없습니다. (${acctCount}개 계좌 · 총 체결 ${json.totalTradeCount}건)`
         );
       } else {
         setKiwoomNotice(
-          `${selectedTaxYear}년 매도 ${json.sellCount}건을 불러왔습니다. 아래 버튼으로 기실현 손익에 반영하세요.`
+          `${acctCount}개 계좌에서 ${selectedTaxYear}년 매도 ${json.sellCount}건을 불러왔습니다. 아래 버튼으로 기실현 손익에 반영하세요.`
         );
       }
     } catch (err: any) {
@@ -549,6 +565,7 @@ export const UsCapitalGainsTaxCalculator: React.FC<UsCapitalGainsTaxCalculatorPr
                 onChange={(e) => setSelectedKiwoomProfileId(e.target.value)}
                 className="px-2.5 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg bg-white text-slate-700"
               >
+                <option value="ALL">연동된 모든 키움 계좌 ({kiwoomProfiles.length}개)</option>
                 {kiwoomProfiles.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.label} ({p.env === 'mock' ? '모의' : '실전'} · {p.maskedKey})
@@ -656,12 +673,51 @@ export const UsCapitalGainsTaxCalculator: React.FC<UsCapitalGainsTaxCalculatorPr
               </div>
             </div>
 
+            {/* 계좌별 합산 요약 배지 (2개 이상 계좌 일괄 조회 시 표시) */}
+            {kiwoomTradesResult.accountSummaries &&
+              kiwoomTradesResult.accountSummaries.length > 1 && (
+                <div className="px-4 py-2.5 bg-white border-t border-slate-200 flex flex-wrap items-center gap-2 text-[11px]">
+                  {kiwoomTradesResult.accountSummaries.map((acct) => (
+                    <div
+                      key={acct.profileId}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border ${
+                        acct.error
+                          ? 'bg-red-50 border-red-200 text-red-700'
+                          : 'bg-slate-50 border-slate-200 text-slate-700'
+                      }`}
+                    >
+                      <span className="font-bold">{acct.profileLabel}</span>
+                      {acct.error ? (
+                        <span>조회 실패</span>
+                      ) : (
+                        <>
+                          <span className="text-slate-400">매도 {acct.sellCount}건</span>
+                          <span
+                            className={`font-bold ${
+                              acct.estimatedRealizedGainKrw > 0
+                                ? 'text-rose-600'
+                                : acct.estimatedRealizedGainKrw < 0
+                                ? 'text-blue-600'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            {acct.estimatedRealizedGainKrw > 0 ? '+' : ''}
+                            {formatMoney(acct.estimatedRealizedGainKrw, 'KRW')}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
             {showSellTradesTable && kiwoomTradesResult.sellTrades.length > 0 && (
               <div className="max-h-56 overflow-y-auto overflow-x-auto border-t border-slate-200">
                 <table className="w-full text-xs text-left">
                   <thead className="bg-slate-50/80 text-slate-500 border-b border-slate-100">
                     <tr>
                       <th className="px-4 py-2">매도일</th>
+                      <th className="px-3 py-2">계좌</th>
                       <th className="px-3 py-2">종목</th>
                       <th className="px-3 py-2 text-right">수량</th>
                       <th className="px-3 py-2 text-right">매도가($)</th>
@@ -672,9 +728,14 @@ export const UsCapitalGainsTaxCalculator: React.FC<UsCapitalGainsTaxCalculatorPr
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-slate-700">
                     {kiwoomTradesResult.sellTrades.map((t, idx) => (
-                      <tr key={`${t.date}-${t.code}-${idx}`} className="hover:bg-slate-50/60">
+                      <tr key={`${t.profileId || ''}-${t.date}-${t.code}-${idx}`} className="hover:bg-slate-50/60">
                         <td className="px-4 py-2 font-mono text-[11px] text-slate-500">
                           {t.date}
+                        </td>
+                        <td className="px-3 py-2 whitespace-nowrap">
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold">
+                            {t.profileLabel || '키움'}
+                          </span>
                         </td>
                         <td className="px-3 py-2 font-semibold text-slate-900">
                           {t.name}{' '}

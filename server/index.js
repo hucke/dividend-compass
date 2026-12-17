@@ -50,7 +50,8 @@ import {
   deleteKbSecProfile,
   revokeKbSecToken,
   fetchKbKrBalance,
-  fetchKbUsBalance
+  fetchKbUsBalance,
+  testKbSecConnection
 } from './kbsec.js';
 import {
   listSnapshots,
@@ -2238,6 +2239,17 @@ app.delete('/api/kbsec/profiles/:id', (req, res) => {
     res.json({ status: 'ok', configured: profiles.length > 0, profiles });
   } catch (err) {
     res.status(500).json({ error: err.message || 'KB증권 API 키 삭제 실패' });
+  }
+});
+
+app.post('/api/kbsec/test', async (req, res) => {
+  const { profileId } = req.body || {};
+  try {
+    const result = await testKbSecConnection(profileId);
+    res.json(result);
+  } catch (err) {
+    console.error('KBSEC test error:', err.message);
+    res.status(400).json({ ok: false, error: err.message || 'KB증권 연결 테스트 실패' });
   }
 });
 

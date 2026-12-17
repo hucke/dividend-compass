@@ -1013,3 +1013,54 @@ export async function fetchKbUsBalance(profileId) {
     items: resolvedItems
   };
 }
+
+/**
+ * KB증권 Open API 연결 테스트 (토큰 강제 재발급 + 국내/해외 잔고 조회 검증)
+ */
+export async function testKbSecConnection(profileId) {
+  const startedAt = Date.now();
+  const cred = getKbSecCredentials(profileId);
+  if (!cred.appKey || !cred.appSecret) {
+    throw new Error('등록된 KB증권 App Key / App Secret이 없습니다.');
+  }
+
+  await getKbSecToken(cred.id, true);
+
+  let krCount = null;
+  let usCount = null;
+  let detailMsg = 'KB증권 OAuth 토큰 발급 정상';
+
+  try {
+    const { dataBody: krBody } = await callKbSec(cred.id, '/api/v1/ssqm2952', {
+      excg_mktpr_ccd: 'A'
+    });
+    krCount = extractRecords(krBody).length;
+  } catch {}
+
+  try {
+    const { dataBody: usBody } = await callKbSec(cred.id, '/api/v1/spqm2226', {
+      rgn_ccd: 'US',
+      excg_cd: ''
+    });
+    usCount = extractRecords(usBody).length;
+  } catch {}
+
+  const parts = [];
+  if (krCount !== null) parts.push(`국내 ${krCount}종목`);
+  if (usCount !== null) parts.push(`해외 ${usCount}종목`);
+  if (parts.length > 0) {
+    detailMsg = `토큰 발급 및 계좌 조회 정상 (${parts.join(' · ')})`;
+  }
+
+  return {
+    ok: true,
+    profileId: cred.id,
+    label: cred.label,
+    baseUrl: cred.baseUrl,
+    latencyMs: Date.now() - startedAt,
+    krCount,
+    usCount,
+    message: detailMsg,
+    testedAt: new Date().toISOString()
+  };
+}

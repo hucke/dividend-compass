@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   KeyRound,
-  ShieldCheck,
   CheckCircle2,
   XCircle,
   RefreshCw,
@@ -19,7 +18,8 @@ import { PortfolioGroup } from '../types';
 interface ApiProfile {
   id: string;
   label: string;
-  env: 'live' | 'mock';
+  env?: 'live' | 'mock';
+  baseUrl?: string;
   maskedKey: string;
   source: string;
 }
@@ -54,8 +54,9 @@ interface TestResult {
   accounts?: NhAccount[];
 }
 
-type CustomBrokerType = 'kis' | 'mirae' | 'kb' | 'shinhan' | 'custom';
-type BrokerKind = 'kiwoom' | 'nhplug' | CustomBrokerType;
+type NativeBrokerKind = 'kiwoom' | 'nhplug' | 'kbsec';
+type CustomBrokerType = 'kis' | 'mirae' | 'shinhan' | 'custom';
+type BrokerKind = NativeBrokerKind | CustomBrokerType;
 
 const CUSTOM_BROKER_PRESETS: Record<
   CustomBrokerType,
@@ -73,12 +74,6 @@ const CUSTOM_BROKER_PRESETS: Record<
     mockUrl: 'https://openapi.miraeassetsecurities.com',
     tokenPath: '/oauth2/token',
   },
-  kb: {
-    name: 'KB증권',
-    liveUrl: 'https://developer.kbsec.com:32484',
-    mockUrl: 'https://developer.kbsec.com:32484',
-    tokenPath: '/oauth2/token',
-  },
   shinhan: {
     name: '신한투자증권',
     liveUrl: '',
@@ -94,16 +89,17 @@ const CUSTOM_BROKER_PRESETS: Record<
 };
 
 function isCustomKind(kind: BrokerKind): kind is CustomBrokerType {
-  return kind !== 'kiwoom' && kind !== 'nhplug';
+  return kind !== 'kiwoom' && kind !== 'nhplug' && kind !== 'kbsec';
 }
 
 export const BrokerApiManagePage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [groups, setGroups] = useState<PortfolioGroup[]>([]);
 
-  // 등록된 프로필 목록 (키움 / 나무 / 신규·기타 증권사)
+  // 등록된 프로필 목록 (키움 / 나무 / KB증권 / 신규·기타 증권사)
   const [kiwoomProfiles, setKiwoomProfiles] = useState<ApiProfile[]>([]);
   const [nhProfiles, setNhProfiles] = useState<ApiProfile[]>([]);
+  const [kbProfiles, setKbProfiles] = useState<ApiProfile[]>([]);
   const [customBrokers, setCustomBrokers] = useState<CustomBrokerApi[]>([]);
 
   // 통합 키 추가 / 수정 폼 상태
@@ -132,19 +128,22 @@ export const BrokerApiManagePage: React.FC = () => {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [kwRes, nhRes, customRes, grpRes] = await Promise.all([
+      const [kwRes, nhRes, kbRes, customRes, grpRes] = await Promise.all([
         fetch('/api/kiwoom/status'),
         fetch('/api/nhplug/status'),
+        fetch('/api/kbsec/status'),
         fetch('/api/brokers/custom'),
         fetch('/api/portfolio/groups'),
       ]);
       const kwJson = await kwRes.json();
       const nhJson = await nhRes.json();
+      const kbJson = kbRes.ok ? await kbRes.json() : { profiles: [] };
       const customJson = customRes.ok ? await customRes.json() : { brokers: [] };
       const grpJson = await grpRes.json();
 
       setKiwoomProfiles(Array.isArray(kwJson.profiles) ? kwJson.profiles : []);
       setNhProfiles(Array.isArray(nhJson.profiles) ? nhJson.profiles : []);
+      setKbProfiles(Array.isArray(kbJson.profiles) ? kbJson.profiles : []);
       setCustomBrokers(Array.isArray(customJson.brokers) ? customJson.brokers : []);
       setGroups(Array.isArray(grpJson.groups) ? grpJson.groups : []);
     } catch (err: any) {
@@ -177,6 +176,10 @@ export const BrokerApiManagePage: React.FC = () => {
     setMemoInput('');
     if (isCustomKind(broker)) {
       applyCustomPreset(broker, 'live');
+    } else if (broker === 'kbsec') {
+      setBrokerNameInput('KB증권');
+      setBaseUrlInput('https://developer.kbsec.com:32484');
+      setTokenPathInput('/oauth2/token');
     } else {
       setBrokerNameInput('');
       setBaseUrlInput('');
@@ -187,14 +190,15 @@ export const BrokerApiManagePage: React.FC = () => {
     setNotice(null);
   };
 
-  const openEditForm = (broker: 'kiwoom' | 'nhplug', p: ApiProfile) => {
+  const openEditForm = (broker: NativeBrokerKind, p: ApiProfile) => {
     setFormMode('edit');
     setFormBroker(broker);
     setEditingId(p.id);
     setLabelInput(p.label);
     setAppKeyInput('');
     setSecretInput('');
-    setEnvInput(p.env);
+    setEnvInput(p.env === 'mock' ? 'mock' : 'live');
+    setBaseUrlInput(p.baseUrl || (broker === 'kbsec' ? 'https://developer.kbsec.com:32484' : ''));
     setFormOpen(true);
     setErrorMsg(null);
     setNotice(null);
@@ -222,6 +226,8 @@ export const BrokerApiManagePage: React.FC = () => {
     setFormBroker(nextKind);
     if (isCustomKind(nextKind)) {
       applyCustomPreset(nextKind, envInput);
+    } else if (nextKind === 'kbsec') {
+      setBaseUrlInput('https://developer.kbsec.com:32484');
     }
   };
 
@@ -271,18 +277,35 @@ export const BrokerApiManagePage: React.FC = () => {
         return;
       }
 
-      const endpoint = formBroker === 'kiwoom' ? '/api/kiwoom/profiles' : '/api/nhplug/profiles';
-      const brokerLabel = formBroker === 'kiwoom' ? '키움증권' : '나무증권(NH)';
+      const endpoint =
+        formBroker === 'kiwoom'
+          ? '/api/kiwoom/profiles'
+          : formBroker === 'kbsec'
+          ? '/api/kbsec/profiles'
+          : '/api/nhplug/profiles';
+      const brokerLabel =
+        formBroker === 'kiwoom'
+          ? '키움증권'
+          : formBroker === 'kbsec'
+          ? 'KB증권'
+          : '나무증권(NH)';
+
+      const payload: Record<string, any> = {
+        id: formMode === 'edit' ? editingId : undefined,
+        label: labelInput.trim(),
+        appKey: appKeyInput.trim(),
+        appSecret: secretInput.trim(),
+      };
+      if (formBroker === 'kbsec') {
+        payload.baseUrl = baseUrlInput.trim() || 'https://developer.kbsec.com:32484';
+      } else {
+        payload.env = envInput;
+      }
+
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: formMode === 'edit' ? editingId : undefined,
-          label: labelInput.trim(),
-          appKey: appKeyInput.trim(),
-          appSecret: secretInput.trim(),
-          env: envInput,
-        }),
+        body: JSON.stringify(payload),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || `${brokerLabel} API 키 저장 실패`);
@@ -304,12 +327,13 @@ export const BrokerApiManagePage: React.FC = () => {
     }
   };
 
-  const handleDeleteProfile = async (broker: 'kiwoom' | 'nhplug', p: ApiProfile) => {
+  const handleDeleteProfile = async (broker: NativeBrokerKind, p: ApiProfile) => {
     if (p.source === 'env') {
       setErrorMsg('.env 환경변수로 등록된 키는 .env 파일에서 직접 수정/삭제해주세요.');
       return;
     }
-    const brokerLabel = broker === 'kiwoom' ? '키움증권' : '나무증권(NH)';
+    const brokerLabel =
+      broker === 'kiwoom' ? '키움증권' : broker === 'kbsec' ? 'KB증권' : '나무증권(NH)';
     if (!window.confirm(`${brokerLabel} '${p.label}' (${p.maskedKey}) 키를 삭제하시겠습니까?`)) {
       return;
     }
@@ -319,6 +343,8 @@ export const BrokerApiManagePage: React.FC = () => {
       const endpoint =
         broker === 'kiwoom'
           ? `/api/kiwoom/profiles/${encodeURIComponent(p.id)}`
+          : broker === 'kbsec'
+          ? `/api/kbsec/profiles/${encodeURIComponent(p.id)}`
           : `/api/nhplug/profiles/${encodeURIComponent(p.id)}`;
       const res = await fetch(endpoint, { method: 'DELETE' });
       const json = await res.json();
@@ -361,14 +387,19 @@ export const BrokerApiManagePage: React.FC = () => {
     }
   };
 
-  const handleTestProfile = async (broker: 'kiwoom' | 'nhplug', profileId: string) => {
+  const handleTestProfile = async (broker: NativeBrokerKind, profileId: string) => {
     const key = `${broker}:${profileId}`;
     setTestResults((prev) => ({
       ...prev,
       [key]: { status: 'testing' },
     }));
     try {
-      const endpoint = broker === 'kiwoom' ? '/api/kiwoom/test' : '/api/nhplug/test';
+      const endpoint =
+        broker === 'kiwoom'
+          ? '/api/kiwoom/test'
+          : broker === 'kbsec'
+          ? '/api/kbsec/test'
+          : '/api/nhplug/test';
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -444,6 +475,9 @@ export const BrokerApiManagePage: React.FC = () => {
       for (const p of nhProfiles) {
         await handleTestProfile('nhplug', p.id);
       }
+      for (const p of kbProfiles) {
+        await handleTestProfile('kbsec', p.id);
+      }
       for (const b of customBrokers) {
         await handleTestCustomBroker(b.id);
       }
@@ -452,7 +486,8 @@ export const BrokerApiManagePage: React.FC = () => {
     }
   };
 
-  const totalConfiguredKeys = kiwoomProfiles.length + nhProfiles.length + customBrokers.length;
+  const totalConfiguredKeys =
+    kiwoomProfiles.length + nhProfiles.length + kbProfiles.length + customBrokers.length;
 
   return (
     <div className="space-y-6">
@@ -468,7 +503,7 @@ export const BrokerApiManagePage: React.FC = () => {
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-1">
-              키움증권·나무증권뿐만 아니라 한국투자증권·미래에셋·KB·신한·신규 증권사의 OpenAPI 키를 추가하고 연결 상태를 테스트합니다.
+              키움증권·나무증권·KB증권 및 신규 증권사의 OpenAPI 키를 추가·수정·삭제하고 실시간 연결 상태를 테스트합니다.
             </p>
           </div>
 
@@ -502,7 +537,7 @@ export const BrokerApiManagePage: React.FC = () => {
           </div>
         </div>
 
-        {/* 통합 키 추가 / 수정 폼 (키움 / 나무 / 한투 / 미래에셋 / KB / 신한 / 직접 입력) */}
+        {/* 통합 키 추가 / 수정 폼 */}
         {formOpen && (
           <form
             onSubmit={handleSaveForm}
@@ -531,9 +566,9 @@ export const BrokerApiManagePage: React.FC = () => {
                     [
                       { id: 'kiwoom', label: '키움증권 REST API' },
                       { id: 'nhplug', label: '나무증권 (NH PLUG)' },
+                      { id: 'kbsec', label: 'KB증권 OpenAPI' },
                       { id: 'kis', label: '한국투자증권 (KIS)' },
                       { id: 'mirae', label: '미래에셋증권' },
-                      { id: 'kb', label: 'KB증권' },
                       { id: 'shinhan', label: '신한투자증권' },
                       { id: 'custom', label: '+ 직접 입력 (기타 증권사)' },
                     ] as const
@@ -570,7 +605,7 @@ export const BrokerApiManagePage: React.FC = () => {
                 type="text"
                 value={labelInput}
                 onChange={(e) => setLabelInput(e.target.value)}
-                placeholder="키 별칭 (예: 본인 미국계좌, ISA 계좌)"
+                placeholder="키 별칭 (예: 국내 배당, 미국계좌, ISA 계좌)"
                 className={`px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
                   isCustomKind(formBroker) ? '' : 'sm:col-span-2'
                 }`}
@@ -600,7 +635,17 @@ export const BrokerApiManagePage: React.FC = () => {
               />
             </div>
 
-            {/* 신규·기타 증권사 전용 추가 설정 (Base URL / Token Path / 계좌번호 메모) */}
+            {formBroker === 'kbsec' && (
+              <input
+                type="text"
+                value={baseUrlInput}
+                onChange={(e) => setBaseUrlInput(e.target.value)}
+                placeholder="KB증권 API 서버 주소 (기본: https://developer.kbsec.com:32484)"
+                className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500"
+              />
+            )}
+
+            {/* 신규·기타 증권사 전용 추가 설정 */}
             {isCustomKind(formBroker) && (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <input
@@ -635,26 +680,32 @@ export const BrokerApiManagePage: React.FC = () => {
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="inline-flex rounded-lg bg-white border border-slate-300 p-0.5 text-xs font-semibold">
-                <button
-                  type="button"
-                  onClick={() => handleEnvToggle('live')}
-                  className={`px-3 py-1 rounded-md ${
-                    envInput === 'live' ? 'bg-slate-900 text-white' : 'text-slate-600'
-                  }`}
-                >
-                  실전투자
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleEnvToggle('mock')}
-                  className={`px-3 py-1 rounded-md ${
-                    envInput === 'mock' ? 'bg-slate-900 text-white' : 'text-slate-600'
-                  }`}
-                >
-                  모의투자
-                </button>
-              </div>
+              {formBroker !== 'kbsec' ? (
+                <div className="inline-flex rounded-lg bg-white border border-slate-300 p-0.5 text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => handleEnvToggle('live')}
+                    className={`px-3 py-1 rounded-md ${
+                      envInput === 'live' ? 'bg-slate-900 text-white' : 'text-slate-600'
+                    }`}
+                  >
+                    실전투자
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleEnvToggle('mock')}
+                    className={`px-3 py-1 rounded-md ${
+                      envInput === 'mock' ? 'bg-slate-900 text-white' : 'text-slate-600'
+                    }`}
+                  >
+                    모의투자
+                  </button>
+                </div>
+              ) : (
+                <span className="text-[11px] text-slate-500">
+                  KB증권 운영 서버: developer.kbsec.com:32484
+                </span>
+              )}
               <button
                 type="submit"
                 disabled={
@@ -684,7 +735,7 @@ export const BrokerApiManagePage: React.FC = () => {
           </div>
         )}
 
-        {/* 요약 카드 4종 */}
+        {/* 요약 카드 4종 (키움 / 나무 / KB증권 / 신규·기타) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-2 border-t border-slate-100">
           <div className="bg-slate-50 rounded-xl p-4 border border-slate-200/80">
             <div className="flex items-center justify-between text-xs text-slate-500 font-medium mb-1">
@@ -726,6 +777,25 @@ export const BrokerApiManagePage: React.FC = () => {
 
           <div className="bg-slate-50 rounded-xl p-4 border border-slate-200/80">
             <div className="flex items-center justify-between text-xs text-slate-500 font-medium mb-1">
+              <span>KB증권 OpenAPI</span>
+              <span
+                className={`text-[11px] px-2 py-0.5 rounded-full font-bold border ${
+                  kbProfiles.length > 0
+                    ? 'bg-amber-50 text-amber-700 border-amber-200'
+                    : 'bg-slate-100 text-slate-500 border-slate-200'
+                }`}
+              >
+                {kbProfiles.length > 0 ? '연동됨' : '미연동'}
+              </span>
+            </div>
+            <div className="text-xl font-extrabold text-slate-900">
+              {kbProfiles.length}개 키
+            </div>
+            <div className="text-[11px] text-slate-500 mt-1">국내·미국 잔고 및 예수금 조회</div>
+          </div>
+
+          <div className="bg-slate-50 rounded-xl p-4 border border-slate-200/80">
+            <div className="flex items-center justify-between text-xs text-slate-500 font-medium mb-1">
               <span>신규 · 기타 증권사</span>
               <span
                 className={`text-[11px] px-2 py-0.5 rounded-full font-bold border ${
@@ -740,16 +810,7 @@ export const BrokerApiManagePage: React.FC = () => {
             <div className="text-xl font-extrabold text-slate-900">
               {customBrokers.length}개 키
             </div>
-            <div className="text-[11px] text-slate-500 mt-1">한투·미래에셋·KB·신한·직접입력</div>
-          </div>
-
-          <div className="bg-emerald-50/60 rounded-xl p-4 border border-emerald-200">
-            <div className="flex items-center justify-between text-xs text-emerald-800 font-semibold mb-1">
-              <span>보안 가드 상태</span>
-              <ShieldCheck className="w-4 h-4 text-emerald-600" />
-            </div>
-            <div className="text-xl font-extrabold text-emerald-700">Read-Only 활성</div>
-            <div className="text-[11px] text-emerald-700 mt-1">주문·매매·이체 API 원천 차단</div>
+            <div className="text-[11px] text-slate-500 mt-1">한투·미래에셋·신한·직접입력</div>
           </div>
         </div>
       </div>
@@ -903,7 +964,7 @@ export const BrokerApiManagePage: React.FC = () => {
                 나무증권 (NH PLUG OpenAPI) ({nhProfiles.length}개 등록)
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                NH투자증권 PLUG App Key를 여러 개 등록하고 계좌 목록 조회 및 연결 상태를 테스트합니다.
+                NH투자증권 PLUG App Key를 등록하고 계좌 목록 조회 및 연결 상태를 테스트합니다.
               </p>
             </div>
           </div>
@@ -1051,7 +1112,141 @@ export const BrokerApiManagePage: React.FC = () => {
         )}
       </div>
 
-      {/* 4. 신규 · 기타 증권사 OpenAPI 키 관리 (한국투자증권, 미래에셋, KB, 신한, 직접 입력) */}
+      {/* 4. KB증권 OpenAPI 계좌별 키 관리 */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+              <Building2 className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                KB증권 OpenAPI ({kbProfiles.length}개 등록)
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                KB증권 OpenAPI 포털(openapi.kbsec.com)에서 발급받은 계좌별 App Key / App Secret을 관리하고 연결을 테스트합니다.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => openAddForm('kbsec')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold rounded-xl shadow-sm"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            KB증권 키 추가
+          </button>
+        </div>
+
+        {kbProfiles.length === 0 ? (
+          <div className="py-8 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded-xl">
+            등록된 KB증권 API 키가 없습니다. &lsquo;KB증권 키 추가&rsquo; 버튼으로 등록해보세요.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {kbProfiles.map((p) => {
+              const test = testResults[`kbsec:${p.id}`] || { status: 'idle' };
+              const linkedGroups = groups.filter((g) => g.kbsecProfileId === p.id);
+              return (
+                <div
+                  key={p.id}
+                  className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-bold text-sm text-slate-900">{p.label}</span>
+                        <span className="text-[10px] px-2 py-0.5 rounded-full font-bold border bg-amber-50 text-amber-700 border-amber-200">
+                          운영서버
+                        </span>
+                        <span className="font-mono text-xs text-slate-500">{p.maskedKey}</span>
+                        {p.baseUrl && (
+                          <span className="font-mono text-[11px] text-slate-400">{p.baseUrl}</span>
+                        )}
+                        {p.source === 'env' && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-600 font-semibold">
+                            .env
+                          </span>
+                        )}
+                      </div>
+
+                      {linkedGroups.length > 0 && (
+                        <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500">
+                          <Link2 className="w-3 h-3 text-amber-500" />
+                          <span>연결된 포트폴리오:</span>
+                          {linkedGroups.map((g) => (
+                            <span
+                              key={g.id}
+                              className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-700 font-semibold"
+                            >
+                              {g.market === 'US' ? '🇺🇸' : '🇰🇷'} {g.name}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleTestProfile('kbsec', p.id)}
+                        disabled={test.status === 'testing'}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg bg-slate-900 hover:bg-slate-800 text-white disabled:opacity-50"
+                      >
+                        <PlugZap className="w-3.5 h-3.5" />
+                        {test.status === 'testing' ? '테스트 중...' : '연결 테스트'}
+                      </button>
+                      {p.source !== 'env' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openEditForm('kbsec', p)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-white border border-slate-300 text-slate-700 hover:bg-slate-100"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            수정
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteProfile('kbsec', p)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-white border border-red-200 text-red-600 hover:bg-red-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            삭제
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {test.status === 'ok' && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">
+                      <div className="flex items-center gap-1.5 font-semibold">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>{test.message}</span>
+                      </div>
+                      {test.latencyMs !== undefined && (
+                        <span className="text-[11px] font-mono text-emerald-700">
+                          {test.latencyMs}ms
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {test.status === 'error' && (
+                    <div className="flex items-start gap-1.5 px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+                      <XCircle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
+                      <span>{test.message}</span>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* 5. 신규 · 기타 증권사 OpenAPI 키 관리 (한국투자증권, 미래에셋, 신한, 직접 입력) */}
       <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
           <div className="flex items-center gap-3">
@@ -1063,7 +1258,7 @@ export const BrokerApiManagePage: React.FC = () => {
                 신규 · 기타 증권사 OpenAPI ({customBrokers.length}개 등록)
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                한국투자증권(KIS), 미래에셋증권, KB증권, 신한투자증권 또는 새로운 증권사의 OpenAPI 키를 자유롭게 추가·테스트합니다.
+                한국투자증권(KIS), 미래에셋증권, 신한투자증권 또는 새로운 증권사의 OpenAPI 키를 자유롭게 추가·테스트합니다.
               </p>
             </div>
           </div>
@@ -1086,7 +1281,6 @@ export const BrokerApiManagePage: React.FC = () => {
                 [
                   { id: 'kis', label: '+ 한국투자증권 (KIS)' },
                   { id: 'mirae', label: '+ 미래에셋증권' },
-                  { id: 'kb', label: '+ KB증권' },
                   { id: 'shinhan', label: '+ 신한투자증권' },
                   { id: 'custom', label: '+ 직접 입력' },
                 ] as const
@@ -1201,13 +1395,13 @@ export const BrokerApiManagePage: React.FC = () => {
         )}
       </div>
 
-      {/* 5. 보안 및 저장 안내 */}
+      {/* 6. 보안 및 저장 안내 */}
       <div className="flex items-start gap-2 text-[11px] text-slate-400 px-1">
         <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
         <p>
           등록된 모든 API 키는 로컬 서버의 <code className="font-mono">server/data/config.json</code>에
           저장되며 <code className="font-mono">.gitignore</code>로 Git 업로드가 차단됩니다.
-          신규 증권사 키는 OAuth2 토큰 발급 엔드포인트(Base URL + Token Path)를 입력하면 실시간 연결 테스트를 실행할 수 있습니다.
+          키움증권·나무증권·KB증권은 조회 전용(Read-Only) 화이트리스트가 적용되어 주문·매매·이체 API가 코드 레벨에서 차단됩니다.
         </p>
       </div>
     </div>

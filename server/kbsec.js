@@ -383,8 +383,10 @@ function normalizeKrCode(raw) {
   // ISIN 형태 (예: KR7005930003) -> 6자리 단축코드 추출
   const isinMatch = s.match(/^KR\d([0-9A-Z]{6})\d{3}$/);
   if (isinMatch) return isinMatch[1];
-  // 앞자리 A/Q/J 등 접두사 제거
-  return s.replace(/^[A-Z]/, '').slice(0, 6);
+  // 앞자리 A/Q/J 등 접두사가 붙은 국내 7자리 코드(예: A005930)만 접두사 제거 (TLT 등 영문 티커 손상 방지)
+  const prefixedKr = s.match(/^[A-Z](\d{5}[0-9A-Z])$/);
+  if (prefixedKr) return prefixedKr[1];
+  return s;
 }
 
 function sleep(ms) {

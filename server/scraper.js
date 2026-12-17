@@ -2,6 +2,7 @@ import axios from 'axios';
 import * as cheerio from 'cheerio';
 import iconv from 'iconv-lite';
 import { fetchSeibroEtfDistributions, inferCycleFromSeibro } from './seibro.js';
+import { getDartStockDividendInfo } from './dart.js';
 
 // 인메모리 캐시
 const cache = new Map();
@@ -416,10 +417,30 @@ export async function getUsStockDividend(code) {
   if (cached) return cached;
 
   try {
-    const basicRes = await axios.get(`https://api.stock.naver.com/stock/${encodeURIComponent(code)}/basic`, {
-      headers: HEADERS,
-      timeout: 5000
-    });
+    // 거래소 접미사(.O/.N/.K)가 없는 순수 영문 티커(예: TLT, BAC)는 네이버 API 409 방지를 위해 거래소 후보를 순차 시도
+    const candidates = code.includes('.')
+      ? [code]
+      : [`${code}.O`, `${code}.N`, `${code}.K`, code];
+
+    let basicRes = null;
+    let lastErr = null;
+    for (const candidate of candidates) {
+      try {
+        const res = await axios.get(`https://api.stock.naver.com/stock/${encodeURIComponent(candidate)}/basic`, {
+          headers: HEADERS,
+          timeout: 5000
+        });
+        if (res.data && (res.data.closePrice || res.data.stockName)) {
+          basicRes = res;
+          break;
+        }
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    if (!basicRes) {
+      throw lastErr || new Error(`US stock not found: ${code}`);
+    }
     const b = basicRes.data || {};
     const name = b.stockName || code;
     const currentPrice = parseNum(b.closePrice);
@@ -788,6 +809,7 @@ export async function getStockDividend(code) {
       // 일반 주식 분기배당 및 반기배당 종목 체크
       const quarterlyCodes = [
         '005930', '005935', // 삼성전자, 삼성전자우
+        '000660', // SK하이닉스 (선배당·후기준일 분기배당: 4/6/9/12월 지급)
         '005380', '005385', '005387', // 현대차, 우선주
         '017670', // SK텔레콤
         '030200', // KT (2024년부터 분기배당)
@@ -898,6 +920,10 @@ export async function getStockDividend(code) {
         }
       }
     } else {
+      // 선배당·후기준일 적용으로 분기배당 지급월이 6/9/12월(결산 4월)인 종목
+      const LATE_QUARTERLY_PAY_CODES = new Set(['000660']); // SK하이닉스
+      const isLateQuarterlyPay = LATE_QUARTERLY_PAY_CODES.has(code);
+
       // 일반 주식: 네이버 finance/quarter API 호출로 실제 분기별 배당금(DPS) 조회
       try {
         const qRes = await axios.get(`https://m.stock.naver.com/api/stock/${code}/finance/quarter`, {
@@ -918,13 +944,13 @@ export async function getStockDividend(code) {
             let paymentMonth = '';
             if (mo === '03') {
               type = '1분기 배당';
-              paymentMonth = `${yr}.05.`;
+              paymentMonth = isLateQuarterlyPay ? `${yr}.06.` : `${yr}.05.`;
             } else if (mo === '06') {
               type = '2분기 배당';
-              paymentMonth = `${yr}.08.`;
+              paymentMonth = isLateQuarterlyPay ? `${yr}.09.` : `${yr}.08.`;
             } else if (mo === '09') {
               type = '3분기 배당';
-              paymentMonth = `${yr}.11.`;
+              paymentMonth = isLateQuarterlyPay ? `${yr}.12.` : `${yr}.11.`;
             } else if (mo === '12') {
               type = '결산 배당';
               paymentMonth = `${Number(yr) + 1}.04.`;
@@ -953,6 +979,48 @@ export async function getStockDividend(code) {
         console.warn(`Quarter finance api error for ${code}:`, e.message);
       }
 
+      // OpenDART 공시의 실제 배당금지급예정일(payDate)이 있으면 우선 반영
+      try {
+        const dartInfo = await getDartStockDividendInfo(code);
+        if (dartInfo?.configured && Array.isArray(dartInfo.decisions) && dartInfo.decisions.length > 0 && detailedHistory.length > 0) {
+          const isPref = /[579]$/.test(code) || name.endsWith('우') || name.includes('우B');
+          detailedHistory.forEach((dh) => {
+            const yrMatch = (dh.baseDate || '').match(/(\d{4})/);
+            if (!yrMatch) return;
+            const baseYr = yrMatch[1];
+            const matchedDecision = dartInfo.decisions.find((dec) => {
+              if (!dec.payDate) return false;
+              const decDps = isPref ? (dec.preferredDps ?? dec.commonDps) : dec.commonDps;
+              const recYr = (dec.recordDate || '').slice(0, 4);
+              const payYr = (dec.payDate || '').slice(0, 4);
+              const isFinal = dh.type.includes('결산') && (dec.divType || '').includes('결산');
+              const isQuarter = dh.type.includes('분기') && (dec.divType || '').includes('분기');
+              if (isFinal && (recYr === baseYr || payYr === String(Number(baseYr) + 1))) {
+                return decDps === null || decDps === undefined || dh.dps === null || Math.abs(decDps - dh.dps) < 1;
+              }
+              if (isQuarter && (recYr === baseYr || payYr === baseYr)) {
+                if (decDps !== null && decDps !== undefined && dh.dps !== null && Math.abs(decDps - dh.dps) < 1) {
+                  // 같은 금액의 분기배당이 여러 번 있을 수 있으므로 기준월/지급월 근접성 확인
+                  const baseMoMatch = (dh.baseDate || '').match(/\d{4}\.(\d{2})/);
+                  const payMo = Number((dec.payDate || '').slice(5, 7));
+                  if (baseMoMatch && payMo) {
+                    const baseMo = Number(baseMoMatch[1]);
+                    return payMo >= baseMo && payMo <= baseMo + 4;
+                  }
+                  return true;
+                }
+              }
+              return false;
+            });
+            if (matchedDecision?.payDate) {
+              dh.paymentMonth = matchedDecision.payDate;
+            }
+          });
+        }
+      } catch (e) {
+        // OpenDART 미설정 또는 일시 오류 시 네이버 기반 추정치 유지
+      }
+
       if (detailedHistory.length === 0 && history.length > 0) {
         [...history].reverse().forEach(h => {
           if (h.period.includes('2027')) return;
@@ -968,6 +1036,10 @@ export async function getStockDividend(code) {
       }
     }
 
+    const krPaymentMonths = !isEtf && code === '000660'
+      ? [4, 6, 9, 12]
+      : undefined;
+
     const result = {
       code,
       name,
@@ -978,6 +1050,7 @@ export async function getStockDividend(code) {
       pbr,
       isEtf,
       dividendCycle,
+      ...(krPaymentMonths ? { paymentMonths: krPaymentMonths } : {}),
       etfInfo,
       etfPortfolio,
       latest: {

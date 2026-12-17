@@ -381,8 +381,12 @@ async function simulateItems(items, market = 'KR', afterTax = false) {
           monthlyDividends[11] += yearStockDiv;
           monthlyStockMap[11][stockName] = (monthlyStockMap[11][stockName] || 0) + yearStockDiv;
         } else if (isQuarterly) {
-          const qDiv = yearStockDiv / 4;
-          [3, 4, 7, 10].forEach(m => {
+          const qMonths = Array.isArray(data.paymentMonths) && data.paymentMonths.length > 0
+            ? data.paymentMonths.map((pm) => pm - 1)
+            : [3, 4, 7, 10];
+          const qDiv = yearStockDiv / qMonths.length;
+          qMonths.forEach(m => {
+            if (m < 0 || m > 11) return;
             monthlyDividends[m] += qDiv;
             monthlyStockMap[m][stockName] = (monthlyStockMap[m][stockName] || 0) + qDiv;
           });
@@ -396,10 +400,6 @@ async function simulateItems(items, market = 'KR', afterTax = false) {
           monthlyDividends[3] += yearStockDiv;
           monthlyStockMap[3][stockName] = (monthlyStockMap[3][stockName] || 0) + yearStockDiv;
         }
-        if (!isAnnualEtf) {
-          monthlyDividends[11] = 0;
-          monthlyStockMap[11] = {};
-        }
       } else {
         if (isMonthly) {
           const mDiv = yearStockDiv / 12;
@@ -411,8 +411,12 @@ async function simulateItems(items, market = 'KR', afterTax = false) {
           monthlyDividends[11] += yearStockDiv;
           monthlyStockMap[11][stockName] = (monthlyStockMap[11][stockName] || 0) + yearStockDiv;
         } else if (isQuarterly) {
-          const qDiv = yearStockDiv / 4;
-          [3, 4, 7, 10].forEach(m => {
+          const qMonths = Array.isArray(data.paymentMonths) && data.paymentMonths.length > 0
+            ? data.paymentMonths.map((pm) => pm - 1)
+            : [3, 4, 7, 10];
+          const qDiv = yearStockDiv / qMonths.length;
+          qMonths.forEach(m => {
+            if (m < 0 || m > 11) return;
             monthlyDividends[m] += qDiv;
             monthlyStockMap[m][stockName] = (monthlyStockMap[m][stockName] || 0) + qDiv;
           });

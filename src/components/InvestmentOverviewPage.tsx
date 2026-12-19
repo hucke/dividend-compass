@@ -38,6 +38,9 @@ import {
   InvestmentCountry,
   classifyInvestmentCountry,
   isEtfHolding,
+  ETF_INDEX_META_MAP,
+  EtfIndexCategory,
+  classifyEtfIndex,
 } from '../utils/classification';
 
 interface InvestmentOverviewPageProps {
@@ -524,7 +527,7 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
     GLOBAL: { code: 'GLOBAL', totalValueKrw: 0, count: 0 },
   };
 
-  // 투자 수단별(ETF vs 개별주식) 비율 집계
+  // 투자 수단별(ETF vs 개별주식) 비율 집계 및 ETF 추종 지수별 집계
   let etfValueKrw = 0;
   let etfCountVal = 0;
   let etfKrCount = 0;
@@ -533,6 +536,15 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
   let stockCountVal = 0;
   let stockKrCount = 0;
   let stockUsCount = 0;
+
+  const etfIndexBuckets = new Map<
+    EtfIndexCategory,
+    {
+      code: EtfIndexCategory;
+      totalValueKrw: number;
+      items: { code: string; name: string; market: MarketType; totalValueKrw: number }[];
+    }
+  >();
 
   for (const h of scopedHoldings) {
     const val = Number(h.totalValueKrw || 0);
@@ -545,6 +557,23 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
       etfCountVal += 1;
       if (h.market === 'US') etfUsCount += 1;
       else etfKrCount += 1;
+
+      const idxCat = classifyEtfIndex(h);
+      if (!etfIndexBuckets.has(idxCat)) {
+        etfIndexBuckets.set(idxCat, {
+          code: idxCat,
+          totalValueKrw: 0,
+          items: [],
+        });
+      }
+      const bucket = etfIndexBuckets.get(idxCat)!;
+      bucket.totalValueKrw += val;
+      bucket.items.push({
+        code: h.code,
+        name: h.name,
+        market: h.market,
+        totalValueKrw: val,
+      });
     } else {
       stockValueKrw += val;
       stockCountVal += 1;
@@ -554,6 +583,26 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
   }
 
   const totalInvForRatio = summary.totalInvestmentKrw || 0;
+  const etfIndexBreakdown = Array.from(etfIndexBuckets.values())
+    .sort((a, b) => b.totalValueKrw - a.totalValueKrw)
+    .map((b) => {
+      const meta = ETF_INDEX_META_MAP[b.code];
+      const weightInEtf =
+        etfValueKrw > 0 ? Number(((b.totalValueKrw / etfValueKrw) * 100).toFixed(1)) : 0;
+      const weightInTotal =
+        totalInvForRatio > 0
+          ? Number(((b.totalValueKrw / totalInvForRatio) * 100).toFixed(1))
+          : 0;
+      const sortedItems = [...b.items].sort((x, y) => y.totalValueKrw - x.totalValueKrw);
+      return {
+        ...meta,
+        totalValueKrw: b.totalValueKrw,
+        count: sortedItems.length,
+        weightInEtf,
+        weightInTotal,
+        items: sortedItems,
+      };
+    });
   const countryOrder: InvestmentCountry[] = ['US', 'KR', 'CN', 'GLOBAL'];
   const countryBreakdown = countryOrder
     .filter((c) => c !== 'GLOBAL' || countryBuckets.GLOBAL.totalValueKrw > 0)
@@ -1016,6 +1065,115 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
           </div>
         </div>
       </div>
+
+      {/* 1-2. ETF 추종 지수별 투자 비율 분석 */}
+      {etfIndexBreakdown.length > 0 && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <Layers className="w-4 h-4 text-indigo-600" />
+                ETF 추종 지수별 투자 비율
+              </h2>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                국내·미국 상장 ETF 중 동일한 기초지수를 추종하는 종목(예: SPY·SPYM·TIGER/SOL 미국S&amp;P500)을 하나로 묶어 실질 비중을 분석합니다.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-bold border border-indigo-200">
+                ETF 총 {formatMoney(etfValueKrw, 'KRW')} ({etfWeight.toFixed(1)}%)
+              </span>
+              <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 font-semibold">
+                {etfIndexBreakdown.length}개 지수 · {etfCountVal}종목
+              </span>
+            </div>
+          </div>
+
+          {/* 통합 지수별 비율 바 */}
+          <div className="w-full h-3.5 bg-slate-100 rounded-full overflow-hidden flex">
+            {etfIndexBreakdown.map((idx) =>
+              idx.weightInEtf > 0 ? (
+                <div
+                  key={idx.code}
+                  className={`${idx.barClass} h-full transition-all`}
+                  style={{ width: `${idx.weightInEtf}%` }}
+                  title={`${idx.label}: ETF 내 ${idx.weightInEtf.toFixed(1)}% (전체 ${idx.weightInTotal.toFixed(1)}%)`}
+                />
+              ) : null
+            )}
+          </div>
+
+          {/* 지수별 상세 리스트 */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+            {etfIndexBreakdown.map((idx) => (
+              <div
+                key={idx.code}
+                className="p-4 rounded-xl bg-slate-50/70 border border-slate-200/80 space-y-2.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-bold ${idx.badgeClass}`}
+                      >
+                        {idx.label}
+                      </span>
+                      <span className="text-[11px] text-slate-400 font-medium">
+                        {idx.count}종목
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-1">{idx.shortDesc}</p>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="text-base font-extrabold text-slate-900">
+                      {idx.weightInEtf.toFixed(1)}%
+                      <span className="text-[11px] font-semibold text-slate-400 ml-1">
+                        (전체 {idx.weightInTotal.toFixed(1)}%)
+                      </span>
+                    </div>
+                    <div className="text-xs font-semibold text-slate-600">
+                      {formatMoney(idx.totalValueKrw, 'KRW')}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 개별 지수 바 */}
+                <div className="w-full h-1.5 bg-slate-200/80 rounded-full overflow-hidden">
+                  <div
+                    className={`${idx.barClass} h-full rounded-full transition-all`}
+                    style={{ width: `${Math.min(100, idx.weightInEtf)}%` }}
+                  />
+                </div>
+
+                {/* 포함된 ETF 종목 칩 */}
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {idx.items.map((item) => {
+                    const itemShareInIdx =
+                      idx.totalValueKrw > 0
+                        ? ((item.totalValueKrw / idx.totalValueKrw) * 100).toFixed(0)
+                        : '0';
+                    return (
+                      <button
+                        key={`${item.market}:${item.code}`}
+                        type="button"
+                        onClick={() => onSelectStock(item.code)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-slate-200 hover:border-indigo-400 hover:text-indigo-700 text-[11px] font-medium text-slate-700 transition-colors"
+                        title={`${item.name} (${formatMoney(item.totalValueKrw, 'KRW')})`}
+                      >
+                        <span>{item.market === 'US' ? '🇺🇸' : '🇰🇷'}</span>
+                        <span className="truncate max-w-[140px]">{item.name}</span>
+                        <span className="text-[10px] text-slate-400 font-semibold">
+                          {itemShareInIdx}%
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* 2. 비중 분석 (종목 TOP 10 vs 증권사/계좌유형 비중) */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

@@ -1592,12 +1592,20 @@ app.get('/api/portfolio/calendar', async (req, res) => {
                 dartUrl: d.dartUrl
               });
             } else if (recIso && dps > 0) {
-              // 공시에 지급예정일이 누락된 경우 배당기준일 기준 예상 지급일(+45일 또는 결산 4월 중순) 보조 생성
+              // 공시에 지급예정일이 누락된 경우 배당기준일 기준 예상 지급일 보조 생성
+              // - 12월 말 결산배당: 익년 4월 중순
+              // - 선배당·후기준일 분기/중간배당(기준일 5/8/11월, 예: SK하이닉스): 기준일로부터 1개월 이내(+30일 → 6/9/12월 말)
+              // - 기존 분기배당(기준일 3/6/9월) 및 2~3월 기준 결산배당: +45일
               const recDateObj = new Date(recIso);
               const recMonth = recDateObj.getMonth() + 1;
+              const isFinalDiv = (d.divType || '').includes('결산');
               let estPayIso = '';
               if (recMonth === 12) {
                 estPayIso = `${recDateObj.getFullYear() + 1}-04-15`;
+              } else if (!isFinalDiv && (recMonth === 5 || recMonth === 8 || recMonth === 11)) {
+                const estObj = new Date(recDateObj);
+                estObj.setDate(estObj.getDate() + 30);
+                estPayIso = estObj.toISOString().slice(0, 10);
               } else {
                 const estObj = new Date(recDateObj);
                 estObj.setDate(estObj.getDate() + 45);
@@ -1628,10 +1636,16 @@ app.get('/api/portfolio/calendar', async (req, res) => {
             if (digits.length >= 6) {
               const yr = digits.slice(0, 4);
               const mo = digits.slice(4, 6);
+              const dd =
+                digits.length >= 8
+                  ? digits.slice(6, 8)
+                  : h.code === '000660' && (mo === '06' || mo === '09' || mo === '12')
+                    ? '30'
+                    : '15';
               const dps = Math.round(dh.dps * taxMult);
               events.push({
                 id: `kr-fallback-${h.code}-${idx}`,
-                date: `${yr}-${mo}-15`,
+                date: `${yr}-${mo}-${dd}`,
                 eventType: 'PAY',
                 code: h.code,
                 name: stockName,

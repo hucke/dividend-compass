@@ -42,6 +42,8 @@ import {
 } from '../types';
 import { PortfolioHistory } from './PortfolioHistory';
 import { PortfolioDartAlerts } from './PortfolioDartAlerts';
+import { RealizedGainsPanel } from './RealizedGainsPanel';
+import { ActualDividendsPanel } from './ActualDividendsPanel';
 import { NhPlugSyncModal } from './NhPlugSyncModal';
 import { KiwoomSyncModal } from './KiwoomSyncModal';
 import { KbSecSyncModal } from './KbSecSyncModal';
@@ -181,7 +183,7 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
   const [showKbSecSyncModal, setShowKbSecSyncModal] = useState(false);
   const [syncingGroupId, setSyncingGroupId] = useState<string | null>(null);
 
-  const [activeSubTab, setActiveSubTab] = useState<'calendar' | 'history'>('calendar');
+  const [activeSubTab, setActiveSubTab] = useState<'calendar' | 'history' | 'realized' | 'actualDiv'>('calendar');
   const [result, setResult] = useState<PortfolioSimulateResult | null>(null);
   const [selectedYear, setSelectedYear] = useState<string>('');
   const [historyResult, setHistoryResult] = useState<PortfolioHistoryResult | null>(null);
@@ -406,6 +408,17 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
   // 그룹 전환 (activeGroupId만 서버에 반영하여 전체 계좌 데이터 덮어쓰기 방지)
   const handleSelectGroup = (id: string) => {
     setActiveGroupId(id);
+    const nextGrp = groups.find((g) => g.id === id);
+    const isNextOpenApi = Boolean(
+      nextGrp?.kiwoomLinked ||
+        nextGrp?.kiwoomProfileId ||
+        nextGrp?.kbsecLinked ||
+        nextGrp?.kbsecProfileId ||
+        nextGrp?.nhAcctNo
+    );
+    if (activeSubTab === 'actualDiv' && !isNextOpenApi) {
+      setActiveSubTab('calendar');
+    }
     setShowSearch(false);
     setSearchQuery('');
     setEditingCash(false);
@@ -2083,8 +2096,8 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
         />
       )}
 
-      {/* 4. 서브 탭: 월별 배당 캘린더 vs 보유종목 배당 이력 */}
-      <div className="flex border-b border-slate-200 gap-4">
+      {/* 4. 서브 탭: 월별 배당 캘린더 vs 보유종목 배당 이력 vs 거래내역 · 실현손익 */}
+      <div className="flex flex-wrap border-b border-slate-200 gap-4">
         <button
           onClick={() => setActiveSubTab('calendar')}
           className={`pb-3 text-sm font-bold flex items-center gap-2 border-b-2 transition-colors ${
@@ -2105,8 +2118,48 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
           }`}
         >
           <History className="w-4 h-4" />
-          보유종목 연도별 배당 이력 & 수령액 내역
+          보유종목 연도별 배당 이력 &amp; 수령액 내역
         </button>
+        <button
+          onClick={() => setActiveSubTab('realized')}
+          className={`pb-3 text-sm font-bold flex items-center gap-2 border-b-2 transition-colors ${
+            activeSubTab === 'realized'
+              ? 'border-emerald-600 text-emerald-700'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <TrendingUp className="w-4 h-4" />
+          거래내역 · 실현손익
+          {(activeGroup?.kiwoomLinked ||
+            activeGroup?.kiwoomProfileId ||
+            activeGroup?.kbsecLinked ||
+            activeGroup?.kbsecProfileId ||
+            activeGroup?.nhAcctNo) && (
+            <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-700 font-bold">
+              OpenAPI
+            </span>
+          )}
+        </button>
+        {(activeGroup?.kiwoomLinked ||
+          activeGroup?.kiwoomProfileId ||
+          activeGroup?.kbsecLinked ||
+          activeGroup?.kbsecProfileId ||
+          activeGroup?.nhAcctNo) && (
+          <button
+            onClick={() => setActiveSubTab('actualDiv')}
+            className={`pb-3 text-sm font-bold flex items-center gap-2 border-b-2 transition-colors ${
+              activeSubTab === 'actualDiv'
+                ? 'border-amber-500 text-amber-700'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <Coins className="w-4 h-4" />
+            실제 수령 배당금
+            <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-amber-100 text-amber-800 font-bold">
+              OpenAPI
+            </span>
+          </button>
+        )}
       </div>
 
       {/* 탭 1: 월별 배당 캘린더 */}
@@ -2284,6 +2337,89 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
       {activeSubTab === 'history' && (
         <PortfolioHistory data={historyResult} loading={historyLoading} />
       )}
+
+      {/* 탭 3: 계좌별 거래내역 · 실현손익 (OpenAPI 연동 계좌) */}
+      {activeSubTab === 'realized' && (() => {
+        const activeAccountKey =
+          activeGroup?.kiwoomLinked || activeGroup?.kiwoomProfileId
+            ? `kiwoom:${activeGroup.kiwoomProfileId || 'kiwoom-legacy'}:${activeGroup.market}`
+            : activeGroup?.kbsecLinked || activeGroup?.kbsecProfileId
+              ? `kbsec:${activeGroup.kbsecProfileId || 'default'}:${activeGroup.market}`
+              : activeGroup?.nhAcctNo
+                ? `nhplug:${activeGroup.nhAcctNo}:${activeGroup.market}`
+                : null;
+
+        if (!activeGroup || !activeAccountKey) {
+          return (
+            <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-2.5 shadow-sm">
+              <TrendingUp className="w-8 h-8 text-slate-300 mx-auto" />
+              <div className="text-sm font-bold text-slate-800">
+                Open API 연동 계좌에서만 거래내역 · 실현손익 조회를 지원합니다.
+              </div>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                현재 선택된 <strong>{activeGroup?.name || '계좌'}</strong>는 수동 입력 계좌입니다. 키움증권 · KB증권 · 나무증권 OpenAPI로 연동된 계좌를 선택하면 해당 계좌의 월별 실현손익과 매도 내역을 바로 확인하고 증분 동기화할 수 있습니다.
+              </p>
+            </div>
+          );
+        }
+
+        const brokerLabel = normalizeBrokerName(activeGroup.broker);
+        const title =
+          brokerLabel !== '미지정'
+            ? `${brokerLabel} · ${activeGroup.name}`
+            : activeGroup.name;
+
+        return (
+          <RealizedGainsPanel
+            accountKey={activeAccountKey}
+            accountTitle={title}
+            effectiveOwnerKey="ALL"
+            activeOwnerLabel=""
+            onSelectStock={onSelectStock}
+          />
+        );
+      })()}
+
+      {/* 탭 4: OpenAPI 전 증권사(KB · 키움 · 나무) 실제 수령 배당금 */}
+      {activeSubTab === 'actualDiv' &&
+        activeGroup &&
+        (() => {
+          const isKiwoom = Boolean(activeGroup.kiwoomLinked || activeGroup.kiwoomProfileId);
+          const isKb = Boolean(activeGroup.kbsecLinked || activeGroup.kbsecProfileId);
+          const isNh = Boolean(activeGroup.nhAcctNo);
+
+          const accountKey = isKiwoom
+            ? `kiwoom:${activeGroup.kiwoomProfileId || 'kiwoom-legacy'}:${activeGroup.market}`
+            : isKb
+              ? `kbsec:${activeGroup.kbsecProfileId || 'default'}:${activeGroup.market}`
+              : isNh
+                ? `nhplug:${activeGroup.nhAcctNo}:${activeGroup.market}`
+                : null;
+
+          if (!accountKey) return null;
+
+          const brokerBadge = isKiwoom
+            ? '키움 OpenAPI (ust21100)'
+            : isKb
+              ? 'KB OpenAPI (SWQA2301)'
+              : '나무 OpenAPI (종합거래내역)';
+
+          const brokerLabel = normalizeBrokerName(activeGroup.broker);
+          const title =
+            brokerLabel !== '미지정'
+              ? `${brokerLabel} · ${activeGroup.name}`
+              : activeGroup.name;
+
+          return (
+            <ActualDividendsPanel
+              accountKey={accountKey}
+              accountTitle={title}
+              brokerBadge={brokerBadge}
+              market={activeGroup.market}
+              onSelectStock={onSelectStock}
+            />
+          );
+        })()}
 
       {/* 계좌 간 종목 이동 모달 */}
       {movingStock && (

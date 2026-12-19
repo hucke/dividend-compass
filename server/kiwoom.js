@@ -26,7 +26,9 @@ const ALLOWED_READ_ONLY_PATHS = new Set([
 ]);
 const ALLOWED_READ_ONLY_API_IDS = new Set([
   'kt00001',  // 국내주식 예수금상세현황요청
+  'kt00015',  // 국내주식 위탁종합거래내역요청
   'kt00018',  // 국내주식 계좌평가잔고내역요청
+  'ka10073',  // 국내주식 일자별종목별실현손익요청_기간
   'ust21070', // 미국주식 원장잔고확인
   'ust21100', // 미국주식 거래내역
   'ust21160', // 미국주식 예수금 상세
@@ -765,18 +767,30 @@ export async function fetchKiwoomUsTrades(
     if (page > 0) {
       await sleep(250);
     }
-    const { data, headers } = await callKiwoom(
-      profileId,
-      '/api/us/acnt',
-      'ust21100',
-      {
-        tp: '3',               // 조회구분 (3: 매매 [매수+매도], 0: 전체, 4: 매수, 5: 매도)
-        strt_dt: cleanStart,   // 시작일자 (YYYYMMDD)
-        end_dt: cleanEnd,      // 종료일자 (YYYYMMDD)
-        krw_repl_skip_yn: 'Y'  // 원화대용입출금제외여부 (Y: 제외)
-      },
-      { contYn, nextKey }
-    );
+    let data;
+    let headers;
+    try {
+      const resp = await callKiwoom(
+        profileId,
+        '/api/us/acnt',
+        'ust21100',
+        {
+          tp: '3',               // 조회구분 (3: 매매 [매수+매도], 0: 전체, 4: 매수, 5: 매도)
+          strt_dt: cleanStart,   // 시작일자 (YYYYMMDD)
+          end_dt: cleanEnd,      // 종료일자 (YYYYMMDD)
+          krw_repl_skip_yn: 'Y'  // 원화대용입출금제외여부 (Y: 제외)
+        },
+        { contYn, nextKey }
+      );
+      data = resp.data;
+      headers = resp.headers;
+    } catch (err) {
+      // 증분 조회 구간에 거래가 없을 때 키움이 반환하는 '501724:관련자료가 없습니다'는 정상 0건 처리
+      if (/501724|관련자료가\s*없습니다|조회된\s*(내역|자료)이\s*없습니다/.test(err.message || '')) {
+        break;
+      }
+      throw err;
+    }
 
     if (page === 0) {
       rootData = data;
@@ -907,10 +921,12 @@ export async function fetchKiwoomUsTrades(
     });
   }
 
-  // 날짜 + 체결시간 + 거래번호 오름차순 정렬 후 이동평균 단가 추적
-  parsedTrades.sort((a, b) =>
-    `${a.date}${a.time}${a.dealNo}`.localeCompare(`${b.date}${b.time}${b.dealNo}`)
-  );
+  // 날짜 오름차순 정렬 (같은 정산일 내에서는 BUY를 SELL보다 먼저 처리하여 당일 매매 평단 왜곡 방지)
+  parsedTrades.sort((a, b) => {
+    if (a.date !== b.date) return a.date.localeCompare(b.date);
+    if (a.side !== b.side) return a.side === 'BUY' ? -1 : 1;
+    return `${a.time}${a.dealNo}`.localeCompare(`${b.time}${b.dealNo}`);
+  });
 
   const buyAvgMap = new Map(); // ticker -> { qty, totalCostUsd }
   const sellTrades = [];
@@ -992,6 +1008,368 @@ export async function fetchKiwoomUsTrades(
     estimatedRealizedGainKrw: Math.round(totalRealizedGainKrw),
     estimatedRealizedGainUsd: Number(totalRealizedGainUsd.toFixed(2)),
     sellTrades: sellTrades.reverse(), // 최신 매도 건이 위로 오도록
+    rawTrades: parsedTrades,          // 원장 증분 저장용 (매수+매도 전체)
+    rspMsg: rootData?.return_msg || ''
+  };
+}
+
+/**
+ * 국내주식 기간별 종목별 실현손익 조회 (ka10073 일자별종목별실현손익요청_기간)
+ */
+export async function fetchKiwoomKrRealizedTrades(
+  profileId,
+  { startDate, endDate } = {}
+) {
+  const nowKst = new Date(Date.now() + 9 * 60 * 60 * 1000);
+  const pad = (n) => String(n).padStart(2, '0');
+  const defaultYear = nowKst.getUTCFullYear();
+  const cleanStart =
+    String(startDate || `${defaultYear}0101`).replace(/[^0-9]/g, '').slice(0, 8) ||
+    `${defaultYear}0101`;
+  const cleanEnd =
+    String(
+      endDate ||
+        `${defaultYear}${pad(nowKst.getUTCMonth() + 1)}${pad(nowKst.getUTCDate())}`
+    )
+      .replace(/[^0-9]/g, '')
+      .slice(0, 8);
+
+  let contYn = 'N';
+  let nextKey = '';
+  let rootData = {};
+  const allRows = [];
+
+  for (let page = 0; page < 20; page++) {
+    if (page > 0) {
+      await sleep(250);
+    }
+    let data;
+    let headers;
+    try {
+      const resp = await callKiwoom(
+        profileId,
+        '/api/dostk/acnt',
+        'ka10073',
+        {
+          stk_cd: '',
+          strt_dt: cleanStart,
+          end_dt: cleanEnd
+        },
+        { contYn, nextKey }
+      );
+      data = resp.data;
+      headers = resp.headers;
+    } catch (err) {
+      if (/501724|관련자료가\s*없습니다|조회된\s*(내역|자료)이\s*없습니다/.test(err.message || '')) {
+        break;
+      }
+      throw err;
+    }
+
+    if (page === 0) {
+      rootData = data;
+    }
+
+    const pageRows = Array.isArray(data?.dt_stk_div_rlzt_pl)
+      ? data.dt_stk_div_rlzt_pl
+      : Array.isArray(data?.dt_stk_rlzt_pl)
+        ? data.dt_stk_rlzt_pl
+        : Object.values(data || {}).find((v) => Array.isArray(v)) || [];
+    allRows.push(...pageRows);
+
+    const resContYn = String(headers['cont-yn'] || headers['Cont-Yn'] || '').trim().toUpperCase();
+    const resNextKey = String(headers['next-key'] || headers['Next-Key'] || '').trim();
+    if (resContYn === 'Y' && resNextKey) {
+      contYn = 'Y';
+      nextKey = resNextKey;
+    } else {
+      break;
+    }
+  }
+
+  const trades = [];
+  for (let idx = 0; idx < allRows.length; idx++) {
+    const row = allRows[idx];
+    const rowDate = String(row.dt ?? row.trde_dt ?? row.ord_dt ?? '').replace(/[^0-9]/g, '').slice(0, 8);
+    const rawCode = String(row.stk_cd ?? '').trim().replace(/^A/i, '');
+    const name = String(row.stk_nm ?? rawCode).trim();
+    const qty = Math.abs(parseKiwoomNum(row.cntr_qty ?? row.qty ?? row.sel_qty));
+    if (!rowDate || !rawCode || qty <= 0) continue;
+
+    const buyPrice = Math.abs(parseKiwoomNum(row.buy_uv ?? row.pur_pric ?? row.buy_pric));
+    const sellPrice = Math.abs(parseKiwoomNum(row.cntr_pric ?? row.sel_pric ?? row.trde_uv));
+    const amountKrw = Math.round(sellPrice * qty);
+    const feeKrw = Math.abs(Math.round(parseKiwoomNum(row.tdy_trde_cmsn ?? row.cmsn ?? 0)));
+    const taxKrw = Math.abs(Math.round(parseKiwoomNum(row.tdy_trde_tax ?? row.tax ?? 0)));
+    const realizedGainKrw = Math.round(
+      parseKiwoomNum(row.tdy_sel_pl ?? row.rlzt_pl ?? row.pl_amt ?? (sellPrice - buyPrice) * qty - feeKrw - taxKrw)
+    );
+
+    trades.push({
+      date: rowDate,
+      time: '',
+      dealNo: String(row.deal_no ?? row.seq ?? idx + 1),
+      code: rawCode,
+      name,
+      side: 'SELL',
+      quantity: qty,
+      price: sellPrice,
+      costBasis: buyPrice,
+      amount: amountKrw,
+      fee: feeKrw + taxKrw,
+      feeKrw,
+      taxKrw,
+      realizedGainKrw,
+      currency: 'KRW',
+      calcSource: 'api'
+    });
+  }
+
+  return {
+    startDate: cleanStart,
+    endDate: cleanEnd,
+    rawRowCount: allRows.length,
+    trades,
+    rspMsg: rootData?.return_msg || ''
+  };
+}
+
+/**
+ * 키움 미국주식 실제 수령 배당금 입금 내역 조회 (ust21100, tp='0' 전체)
+ */
+export async function fetchKiwoomUsDividends(
+  profileId,
+  { startDate, endDate, exchangeRate = 1350 } = {}
+) {
+  const nowKst = new Date(Date.now() + 9 * 60 * 60 * 1000);
+  const pad = (n) => String(n).padStart(2, '0');
+  const defaultYear = nowKst.getUTCFullYear();
+  const cleanStart =
+    String(startDate || `${defaultYear}0101`).replace(/[^0-9]/g, '').slice(0, 8) ||
+    `${defaultYear}0101`;
+  const cleanEnd =
+    String(
+      endDate ||
+        `${defaultYear}${pad(nowKst.getUTCMonth() + 1)}${pad(nowKst.getUTCDate())}`
+    )
+      .replace(/[^0-9]/g, '')
+      .slice(0, 8);
+
+  let contYn = 'N';
+  let nextKey = '';
+  let rootData = {};
+  const allRows = [];
+
+  for (let page = 0; page < 30; page++) {
+    if (page > 0) await sleep(250);
+    let data;
+    let headers;
+    try {
+      const resp = await callKiwoom(
+        profileId,
+        '/api/us/acnt',
+        'ust21100',
+        {
+          tp: '0',               // 0: 전체 (입출금/배당/매매 포함)
+          strt_dt: cleanStart,
+          end_dt: cleanEnd,
+          krw_repl_skip_yn: 'Y'
+        },
+        { contYn, nextKey }
+      );
+      data = resp.data;
+      headers = resp.headers;
+    } catch (err) {
+      if (/501724|관련자료가\s*없습니다|조회된\s*(내역|자료)이\s*없습니다/.test(err.message || '')) {
+        break;
+      }
+      throw err;
+    }
+
+    if (page === 0) rootData = data;
+
+    const pageRows = Array.isArray(data?.result_list)
+      ? data.result_list
+      : Object.values(data || {}).find((v) => Array.isArray(v)) || [];
+    allRows.push(...pageRows);
+
+    const resContYn = String(headers['cont-yn'] || headers['Cont-Yn'] || '').trim().toUpperCase();
+    const resNextKey = String(headers['next-key'] || headers['Next-Key'] || '').trim();
+    if (resContYn === 'Y' && resNextKey) {
+      contYn = 'Y';
+      nextKey = resNextKey;
+    } else {
+      break;
+    }
+  }
+
+  const fxFallback = Number(exchangeRate || 1350);
+  const dividends = [];
+
+  for (let idx = 0; idx < allRows.length; idx++) {
+    const row = allRows[idx];
+    const rmrkNm = String(row.rmrk_nm || '').trim();
+    const kindNm = String(row.deal_kind_nm || '').trim();
+    // 배당금/분배금 입금 필터 (취소·출금 제외)
+    if (!/배당|분배/.test(rmrkNm) || /취소|출금/.test(rmrkNm)) continue;
+
+    const rowDate = String(row.deal_dt || '').replace(/[^0-9]/g, '').slice(0, 8);
+    if (rowDate.length !== 8) continue;
+
+    const dealSq = String(row.deal_no || idx + 1).trim();
+    const code = String(row.stk_cd || '').trim().toUpperCase();
+    const name = String(row.stk_nm || code || '미국 배당금').trim();
+    const currency = String(row.crnc_code || 'USD').trim().toUpperCase() || 'USD';
+
+    const grossUsd = Math.abs(parseKiwoomNum(row.fc_deal_amt || 0));
+    const taxUsd =
+      Math.abs(parseKiwoomNum(row.frgn_pay_txam || 0)) +
+      Math.abs(parseKiwoomNum(row.fc_deal_tax || 0));
+    const netUsdRaw = Math.abs(parseKiwoomNum(row.fc_exct_amt || 0));
+    const netUsd = netUsdRaw > 0 ? netUsdRaw : Math.max(0, grossUsd - taxUsd);
+    const resolvedGrossUsd = grossUsd > 0 ? grossUsd : netUsd + taxUsd;
+    if (netUsd <= 0 && resolvedGrossUsd <= 0) continue;
+
+    const fx = Math.abs(parseKiwoomNum(row.exrt || row.fx_rt || 0)) || fxFallback;
+
+    dividends.push({
+      date: rowDate,
+      dealSq: `${dealSq}:${row.proc_time || ''}`,
+      code,
+      name,
+      smryNm: rmrkNm || `${kindNm} 배당`,
+      currency,
+      grossAmount: Number(resolvedGrossUsd.toFixed(2)),
+      netAmount: Number(netUsd.toFixed(2)),
+      taxAmount: Number(taxUsd.toFixed(2)),
+      grossKrw: Math.round(resolvedGrossUsd * fx),
+      netKrw: Math.round(netUsd * fx),
+      taxKrw: Math.round(taxUsd * fx),
+      fxRate: fx
+    });
+  }
+
+  return {
+    startDate: cleanStart,
+    endDate: cleanEnd,
+    rawRowCount: allRows.length,
+    dividends,
+    rspMsg: rootData?.return_msg || ''
+  };
+}
+
+/**
+ * 키움 국내주식 실제 수령 배당금 입금 내역 조회 (kt00015 위탁종합거래내역)
+ */
+export async function fetchKiwoomKrDividends(profileId, { startDate, endDate } = {}) {
+  const nowKst = new Date(Date.now() + 9 * 60 * 60 * 1000);
+  const pad = (n) => String(n).padStart(2, '0');
+  const defaultYear = nowKst.getUTCFullYear();
+  const cleanStart =
+    String(startDate || `${defaultYear}0101`).replace(/[^0-9]/g, '').slice(0, 8) ||
+    `${defaultYear}0101`;
+  const cleanEnd =
+    String(
+      endDate ||
+        `${defaultYear}${pad(nowKst.getUTCMonth() + 1)}${pad(nowKst.getUTCDate())}`
+    )
+      .replace(/[^0-9]/g, '')
+      .slice(0, 8);
+
+  let contYn = 'N';
+  let nextKey = '';
+  let rootData = {};
+  const allRows = [];
+
+  for (let page = 0; page < 30; page++) {
+    if (page > 0) await sleep(250);
+    let data;
+    let headers;
+    try {
+      const resp = await callKiwoom(
+        profileId,
+        '/api/dostk/acnt',
+        'kt00015',
+        {
+          strt_dt: cleanStart,
+          end_dt: cleanEnd,
+          tp: '0',
+          stk_cd: '',
+          crnc_cd: '',
+          gds_tp: '0',
+          frgn_stex_code: '',
+          dmst_stex_tp: '%'
+        },
+        { contYn, nextKey }
+      );
+      data = resp.data;
+      headers = resp.headers;
+    } catch (err) {
+      if (/501724|관련자료가\s*없습니다|조회된\s*(내역|자료)이\s*없습니다/.test(err.message || '')) {
+        break;
+      }
+      throw err;
+    }
+
+    if (page === 0) rootData = data;
+    const pageRows = Array.isArray(data?.trst_ovrl_trde_prps_array)
+      ? data.trst_ovrl_trde_prps_array
+      : Object.values(data || {}).find((v) => Array.isArray(v)) || [];
+    allRows.push(...pageRows);
+
+    const resContYn = String(headers['cont-yn'] || headers['Cont-Yn'] || '').trim().toUpperCase();
+    const resNextKey = String(headers['next-key'] || headers['Next-Key'] || '').trim();
+    if (resContYn === 'Y' && resNextKey) {
+      contYn = 'Y';
+      nextKey = resNextKey;
+    } else {
+      break;
+    }
+  }
+
+  const dividends = [];
+  for (let idx = 0; idx < allRows.length; idx++) {
+    const row = allRows[idx];
+    const rmrkNm = String(row.rmrk_nm || row.io_tp_nm || row.trde_kind_nm || '').trim();
+    if (!/배당|분배/.test(rmrkNm) || /취소|출금/.test(rmrkNm)) continue;
+
+    const rowDate = String(row.trde_dt || row.deal_dt || '').replace(/[^0-9]/g, '').slice(0, 8);
+    if (rowDate.length !== 8) continue;
+
+    const rawCode = String(row.stk_cd || '').trim().replace(/^A/i, '').toUpperCase();
+    const name = String(row.stk_nm || rawCode || '배당금').trim();
+    const grossKrw = Math.abs(Math.round(parseKiwoomNum(row.trde_amt || row.deal_amt || 0)));
+    const taxKrw =
+      Math.abs(Math.round(parseKiwoomNum(row.incm_tax || 0))) +
+      Math.abs(Math.round(parseKiwoomNum(row.resi_tax || 0))) +
+      Math.abs(Math.round(parseKiwoomNum(row.tax_sum_cmsn || 0)));
+    const netRaw = Math.abs(Math.round(parseKiwoomNum(row.exct_amt || row.sttl_amt || 0)));
+    const netKrw = netRaw > 0 ? netRaw : Math.max(0, grossKrw - taxKrw);
+    const resolvedGross = grossKrw > 0 ? grossKrw : netKrw + taxKrw;
+    if (netKrw <= 0 && resolvedGross <= 0) continue;
+
+    dividends.push({
+      date: rowDate,
+      dealSq: String(row.trde_no || row.deal_no || idx + 1),
+      code: rawCode,
+      name,
+      smryNm: rmrkNm,
+      currency: 'KRW',
+      grossAmount: resolvedGross,
+      netAmount: netKrw,
+      taxAmount: taxKrw,
+      grossKrw: resolvedGross,
+      netKrw,
+      taxKrw,
+      fxRate: 1
+    });
+  }
+
+  return {
+    startDate: cleanStart,
+    endDate: cleanEnd,
+    rawRowCount: allRows.length,
+    dividends,
     rspMsg: rootData?.return_msg || ''
   };
 }

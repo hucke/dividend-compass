@@ -17,6 +17,7 @@ import {
   Globe,
   Briefcase,
   Calculator,
+  TrendingUp,
 } from 'lucide-react';
 import {
   AccountType,
@@ -26,6 +27,7 @@ import {
 } from '../types';
 import { InvestmentSnapshotCompare } from './InvestmentSnapshotCompare';
 import { UsCapitalGainsTaxCalculator } from './UsCapitalGainsTaxCalculator';
+import { RealizedGainsPanel } from './RealizedGainsPanel';
 import { formatMoney } from '../utils/format';
 import {
   getAccountTypeLabel,
@@ -86,8 +88,8 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
     direction: 'asc' | 'desc';
   }>({ key: 'weight', direction: 'desc' });
 
-  // 서브탭(현재 현황 / 변화 비교·추이 / 미국 양도세 계산) 및 스냅샷 상태
-  const [activeSubTab, setActiveSubTab] = useState<'current' | 'compare' | 'usTax'>('current');
+  // 서브탭(현재 현황 / 변화 비교·추이 / 실현 수익·거래내역 / 미국 양도세 계산) 및 스냅샷 상태
+  const [activeSubTab, setActiveSubTab] = useState<'current' | 'compare' | 'realized' | 'usTax'>('current');
   const [snapshots, setSnapshots] = useState<InvestmentSnapshot[]>([]);
   const [showSaveForm, setShowSaveForm] = useState(false);
   const [snapshotLabelInput, setSnapshotLabelInput] = useState('');
@@ -741,6 +743,18 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => setActiveSubTab('realized')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg transition-all ${
+                activeSubTab === 'realized'
+                  ? 'bg-white text-emerald-700 shadow-sm'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <TrendingUp className="w-3.5 h-3.5" />
+              <span>실현 수익 · 거래내역</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveSubTab('usTax')}
               className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg transition-all ${
                 activeSubTab === 'usTax'
@@ -918,6 +932,12 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
           onRenameSnapshot={handleRenameSnapshot}
           onDeleteSnapshot={handleDeleteSnapshot}
           savingSnapshot={savingSnapshot}
+        />
+      ) : activeSubTab === 'realized' ? (
+        <RealizedGainsPanel
+          effectiveOwnerKey={effectiveOwnerKey}
+          activeOwnerLabel={activeOwnerLabel}
+          onSelectStock={onSelectStock}
         />
       ) : activeSubTab === 'usTax' ? (
         <UsCapitalGainsTaxCalculator

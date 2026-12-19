@@ -590,6 +590,13 @@ export async function getUsStockDividend(code) {
 
 // 2. 단일 종목 / ETF 상세 배당 및 분배금 정보
 export async function getStockDividend(code) {
+  // 앞자리 A/Q/J 접두사가 붙은 국내 7자리 코드(예: A0052D0, A005930) 정규화
+  const upperCode = String(code || '').trim().toUpperCase();
+  const krPrefixed = upperCode.match(/^[AQJ]([0-9A-Z]{6})$/);
+  if (krPrefixed && (krPrefixed[1].match(/\d/g) || []).length >= 3) {
+    code = krPrefixed[1];
+  }
+
   // 영문자로 시작하면 미국 주식/ETF로 분기
   if (/^[a-zA-Z]/.test(code)) {
     return getUsStockDividend(code);

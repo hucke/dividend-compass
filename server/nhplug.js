@@ -23,7 +23,12 @@ const BASE_URLS = {
 const ALLOWED_READ_ONLY_PATHS = new Set([
   '/n2/acctinfo',
   '/krstock/inquiry/v1/balance',
-  '/gbstock/inquiry/v1/balance'
+  '/gbstock/inquiry/v1/balance',
+  '/common/inquiry/v1/totalTransaction',
+  '/common/inquiry/v1/dailyTradingPnl',
+  '/common/inquiry/v1/tradingPnl',
+  '/common/inquiry/v1/periodPnl',
+  '/common/inquiry/v1/periodPnlDetail'
 ]);
 
 const BLOCKED_TRADE_PATTERN =
@@ -358,7 +363,7 @@ async function getNhToken(force = false, profileId) {
 /**
  * NH PLUG 공용 REST 호출 (조회 전용 화이트리스트 가드 적용, 401 시 1회 토큰 재발급)
  */
-async function callNhPlug(apiPath, input0 = {}, profileId) {
+async function callNhPlugRaw(apiPath, input0 = {}, profileId, extraHeaders = {}) {
   const normalizedPath = String(apiPath || '').trim();
   if (BLOCKED_TRADE_PATTERN.test(normalizedPath) || !ALLOWED_READ_ONLY_PATHS.has(normalizedPath)) {
     throw new Error(
@@ -375,12 +380,13 @@ async function callNhPlug(apiPath, input0 = {}, profileId) {
         {
           headers: {
             authorization: `Bearer ${token}`,
-            'content-type': 'application/json; charset=UTF-8'
+            'content-type': 'application/json; charset=UTF-8',
+            ...extraHeaders
           },
-          timeout: 10000
+          timeout: 12000
         }
       );
-      return res.data;
+      return { data: res.data, headers: res.headers || {} };
     } catch (err) {
       const status = err.response?.status;
       const bodyText = JSON.stringify(err.response?.data || {});
@@ -396,6 +402,11 @@ async function callNhPlug(apiPath, input0 = {}, profileId) {
       throw new Error(`나무증권 API 호출 실패 (${apiPath}): ${msg}`);
     }
   }
+}
+
+async function callNhPlug(apiPath, input0 = {}, profileId) {
+  const { data } = await callNhPlugRaw(apiPath, input0, profileId);
+  return data;
 }
 
 /**
@@ -568,5 +579,311 @@ export async function testNhPlugConnection(profileId) {
     accounts,
     message: `토큰 발급 및 계좌 조회 정상 (총 ${accounts.length}개 계좌)`,
     testedAt: new Date().toISOString()
+  };
+}
+
+function parseNhNum(val) {
+  if (val === undefined || val === null || val === '') return 0;
+  const n = Number(String(val).replace(/,/g, '').trim());
+  return Number.isFinite(n) ? n : 0;
+}
+
+function sleepNh(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * 나무증권(NH PLUG) 연속조회(cts/cts_flag 헤더) 지원 페이지네이션 헬퍼
+ */
+async function callNhPlugPaged(apiPath, input0 = {}, profileId, maxPages = 25) {
+  const rows = [];
+  let cts = '';
+  let ctsFlag = '';
+  let lastRspMsg = '';
+
+  for (let page = 0; page < maxPages; page++) {
+    if (page > 0) await sleepNh(260);
+    const extraHeaders = cts ? { cts, cts_flag: ctsFlag || 'Y' } : {};
+    const { data, headers } = await callNhPlugRaw(apiPath, input0, profileId, extraHeaders);
+    lastRspMsg = data?.rsp_msg || lastRspMsg;
+
+    const list = Array.isArray(data?.Output_0) ? data.Output_0 : [];
+    rows.push(...list);
+
+    const nextCts = String(headers?.cts || headers?.CTS || '').trim();
+    const nextFlag = String(headers?.cts_flag || headers?.['cts-flag'] || '').trim().toUpperCase();
+    if (nextFlag === 'Y' && nextCts && nextCts !== cts && list.length > 0) {
+      cts = nextCts;
+      ctsFlag = nextFlag;
+    } else {
+      break;
+    }
+  }
+
+  return { rows, rspMsg: lastRspMsg };
+}
+
+/**
+ * 나무증권(NH PLUG) 기간별 실현손익 조회
+ * 1) /common/inquiry/v1/periodPnl 로 매도가 발생한 주문일자(orr_dt) 목록 수집 (cts 연속조회)
+ * 2) 각 매도 일자별 /common/inquiry/v1/periodPnlDetail 호출하여 종목별 확정 실현손익 수집
+ */
+export async function fetchNhRealizedTrades(
+  acctNo,
+  { startDate, endDate, market = 'KR', profileId, exchangeRate = 1350 } = {}
+) {
+  const nowKst = new Date(Date.now() + 9 * 60 * 60 * 1000);
+  const pad = (n) => String(n).padStart(2, '0');
+  const defaultYear = nowKst.getUTCFullYear();
+  const cleanStart =
+    String(startDate || `${defaultYear}0101`).replace(/[^0-9]/g, '').slice(0, 8) ||
+    `${defaultYear}0101`;
+  const cleanEnd =
+    String(
+      endDate ||
+        `${defaultYear}${pad(nowKst.getUTCMonth() + 1)}${pad(nowKst.getUTCDate())}`
+    )
+      .replace(/[^0-9]/g, '')
+      .slice(0, 8);
+
+  const isUs = market === 'US';
+  const natCd = isUs ? '200' : '000';
+  const curCd = isUs ? 'USD' : 'KRW';
+
+  // 1) 기간손익(일자별) 조회
+  const { rows: dailyRows, rspMsg } = await callNhPlugPaged(
+    '/common/inquiry/v1/periodPnl',
+    {
+      act_no: acctNo,
+      iem_cd: '',
+      iqr_sta_dt: cleanStart,
+      iqr_end_dt: cleanEnd,
+      bnc_tp_cd: '0',
+      dmt_ose_dit_cd: isUs ? '2' : '1',
+      iqr_dit: '1',
+      fc_sec_trd_nat_cd: natCd,
+      cur_cd: isUs ? 'USD' : '000'
+    },
+    profileId,
+    30
+  );
+
+  // 매도 수량이 존재하는 고유 주문일자 추출
+  const sellDates = Array.from(
+    new Set(
+      dailyRows
+        .filter((r) => parseNhNum(r.sll_dcp_cns_qty) > 0 && r.orr_dt)
+        .map((r) => String(r.orr_dt).replace(/[^0-9]/g, '').slice(0, 8))
+        .filter((d) => d.length === 8)
+    )
+  ).sort();
+
+  const trades = [];
+
+  // 2) 매도 발생 일자별 종목 상세 실현손익 조회
+  for (let dIdx = 0; dIdx < sellDates.length; dIdx++) {
+    await sleepNh(260);
+    const orrDt = sellDates[dIdx];
+    const { rows: detailRows } = await callNhPlugPaged(
+      '/common/inquiry/v1/periodPnlDetail',
+      {
+        act_no: acctNo,
+        bnc_tp_cd: '0',
+        iqr_dit: '1',
+        orr_dt: orrDt,
+        fc_sec_trd_nat_cd: natCd,
+        cur_cd: curCd
+      },
+      profileId,
+      10
+    );
+
+    for (let idx = 0; idx < detailRows.length; idx++) {
+      const row = detailRows[idx];
+      const sideNm = String(row.sby_dit_cd_nm || '').trim();
+      // 매도 건만 실현손익 원장에 반영
+      if (sideNm && !/매도|SELL/i.test(sideNm)) continue;
+
+      const rawCode = String(row.iem_cd || '').trim().replace(/^A/i, '').toUpperCase();
+      const name = String(row.iem_nm || rawCode).trim();
+      const qty = Math.abs(parseNhNum(row.dcp_cns_qty));
+      if (!rawCode || qty <= 0) continue;
+
+      const sellPrice = Math.abs(parseNhNum(row.sby_uit_pr));
+      const sellAmount = Math.abs(parseNhNum(row.fc_sby_cns_amt)) || sellPrice * qty;
+      const buyAmount = Math.abs(parseNhNum(row.fc_phs_amt));
+      const costBasis = buyAmount > 0 && qty > 0 ? buyAmount / qty : 0;
+      const fee = Math.abs(parseNhNum(row.fc_sby_fee)) + Math.abs(parseNhNum(row.fc_phs_fee));
+      const tax = Math.abs(parseNhNum(row.fc_sby_trd_tax));
+      const sdrXps = Math.abs(parseNhNum(row.sdr_xps));
+      const totalExpense = sdrXps > 0 ? sdrXps : fee + tax;
+      const realizedPl = parseNhNum(row.rzt_pls_amt);
+
+      if (isUs) {
+        const fx = Number(exchangeRate || 1350);
+        const gainUsd = Number(realizedPl.toFixed(2));
+        const gainKrw = Math.round(gainUsd * fx);
+
+        trades.push({
+          date: orrDt,
+          time: '',
+          dealNo: `${orrDt}-${idx + 1}`,
+          code: rawCode,
+          name,
+          side: 'SELL',
+          quantity: qty,
+          price: Number(sellPrice.toFixed(4)),
+          costBasis: Number(costBasis.toFixed(4)),
+          amount: Number(sellAmount.toFixed(2)),
+          fee: Number(totalExpense.toFixed(2)),
+          fxRate: fx,
+          directKrw: gainKrw,
+          directUsd: gainUsd,
+          currency: 'USD',
+          calcSource: 'api'
+        });
+      } else {
+        trades.push({
+          date: orrDt,
+          time: '',
+          dealNo: `${orrDt}-${idx + 1}`,
+          code: rawCode,
+          name,
+          side: 'SELL',
+          quantity: qty,
+          price: Math.round(sellPrice),
+          costBasis: Math.round(costBasis),
+          amount: Math.round(sellAmount),
+          fee: Math.round(totalExpense),
+          feeKrw: Math.round(fee),
+          taxKrw: Math.round(tax),
+          realizedGainKrw: Math.round(realizedPl),
+          currency: 'KRW',
+          calcSource: 'api'
+        });
+      }
+    }
+  }
+
+  return {
+    startDate: cleanStart,
+    endDate: cleanEnd,
+    rawRowCount: dailyRows.length,
+    sellDayCount: sellDates.length,
+    trades,
+    rspMsg
+  };
+}
+
+/**
+ * 나무증권(NH PLUG) 종합거래내역(/common/inquiry/v1/totalTransaction)에서 실제 수령 배당/분배금 조회
+ * - cts/cts_flag 연속조회 지원
+ * - 국내(KRW) ETF분배금·현금배당 및 해외(USD) 배당금 모두 지원
+ */
+export async function fetchNhDividends(
+  acctNo,
+  { startDate, endDate, market = 'KR', profileId, exchangeRate = 1350 } = {}
+) {
+  const nowKst = new Date(Date.now() + 9 * 60 * 60 * 1000);
+  const pad = (n) => String(n).padStart(2, '0');
+  const defaultYear = nowKst.getUTCFullYear();
+  const cleanStart =
+    String(startDate || `${defaultYear}0101`).replace(/[^0-9]/g, '').slice(0, 8) ||
+    `${defaultYear}0101`;
+  const cleanEnd =
+    String(
+      endDate ||
+        `${defaultYear}${pad(nowKst.getUTCMonth() + 1)}${pad(nowKst.getUTCDate())}`
+    )
+      .replace(/[^0-9]/g, '')
+      .slice(0, 8);
+
+  const { rows: allRows, rspMsg } = await callNhPlugPaged(
+    '/common/inquiry/v1/totalTransaction',
+    {
+      iqr_tp_cd: '2',        // 거래일자역순
+      iqr_rge_cd: '1',       // AMB/CMA발행어음/MMW 미포함
+      act_no: acctNo,
+      iqr_sta_dt: cleanStart,
+      iqr_end_dt: cleanEnd,
+      iem_llf_cd: '00',      // 전체
+      act_trd_dtl_cd: '00'   // 전체 (입출금/배당 포함)
+    },
+    profileId,
+    40
+  );
+
+  const fxFallback = Number(exchangeRate || 1350);
+  const dividends = [];
+
+  for (let idx = 0; idx < allRows.length; idx++) {
+    const row = allRows[idx];
+    const smryNm = String(row.sps_cd_krl_anm || '').trim();
+    // 배당금·분배금 입금만 필터 (취소/출금/이자 제외)
+    if (!/배당|분배/.test(smryNm) || /취소|출금/.test(smryNm)) continue;
+
+    const rowDate = String(row.trd_dt || row.ral_trd_dt || '').replace(/[^0-9]/g, '').slice(0, 8);
+    if (rowDate.length !== 8) continue;
+
+    const rawCode = String(row.iem_cd || '').trim().replace(/^A/i, '').toUpperCase();
+    const name = String(row.iem_nm || rawCode || '배당금').trim();
+    const curRaw = String(row.cur_cd || '').trim().toUpperCase();
+    const isForeign = Boolean(curRaw && curRaw !== 'KRW');
+
+    // 국내 계좌/해외 계좌 구분 필터 (계좌 마켓이 US이면 외화만, KR이면 모두 허용하되 원화 기본)
+    if (market === 'US' && !isForeign) continue;
+
+    const gross = Math.abs(parseNhNum(row.trd_amt || 0));
+    const tax = Math.abs(parseNhNum(row.tax_sum || 0));
+    const fee = Math.abs(parseNhNum(row.trd_orn_fee || 0));
+    const totalDeduct = tax + fee;
+    const net = Math.max(0, gross - totalDeduct);
+    if (net <= 0 && gross <= 0) continue;
+
+    if (isForeign) {
+      const currency = curRaw || 'USD';
+      dividends.push({
+        date: rowDate,
+        dealSq: `${rowDate}-${idx + 1}`,
+        code: rawCode,
+        name,
+        smryNm,
+        currency,
+        grossAmount: Number(gross.toFixed(2)),
+        netAmount: Number(net.toFixed(2)),
+        taxAmount: Number(totalDeduct.toFixed(2)),
+        grossKrw: Math.round(gross * fxFallback),
+        netKrw: Math.round(net * fxFallback),
+        taxKrw: Math.round(totalDeduct * fxFallback),
+        fxRate: fxFallback
+      });
+    } else {
+      const grossKrw = Math.round(gross);
+      const taxKrw = Math.round(totalDeduct);
+      const netKrw = Math.max(0, grossKrw - taxKrw);
+      dividends.push({
+        date: rowDate,
+        dealSq: `${rowDate}-${idx + 1}`,
+        code: rawCode,
+        name,
+        smryNm,
+        currency: 'KRW',
+        grossAmount: grossKrw,
+        netAmount: netKrw,
+        taxAmount: taxKrw,
+        grossKrw,
+        netKrw,
+        taxKrw,
+        fxRate: 1
+      });
+    }
+  }
+
+  return {
+    startDate: cleanStart,
+    endDate: cleanEnd,
+    rawRowCount: allRows.length,
+    dividends,
+    rspMsg
   };
 }

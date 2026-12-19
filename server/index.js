@@ -44,6 +44,17 @@ import {
   testKiwoomConnection
 } from './kiwoom.js';
 import {
+  syncBrokerTrades,
+  getMonthlyRealizedSummary,
+  overrideTradeAdjustment
+} from './trades.js';
+import {
+  syncActualDividends,
+  getActualDividendsSummary,
+  syncKbDividends,
+  getKbActualDividendsSummary
+} from './dividends.js';
+import {
   listKbSecProfiles,
   getKbSecCredentials,
   saveKbSecProfile,
@@ -2429,6 +2440,248 @@ app.post('/api/brokers/custom/:id/test', async (req, res) => {
   } catch (err) {
     console.error('Custom broker test error:', err.message);
     res.status(400).json({ ok: false, error: err.message || '증권사 연결 테스트 실패' });
+  }
+});
+
+// --- OpenAPI 월별 거래내역 원장 & 증분 동기화 · 실현수익 엔드포인트 ---
+
+app.get('/api/trades/monthly', async (req, res) => {
+  try {
+    const year = req.query.year ? String(req.query.year) : undefined;
+    const market = req.query.market ? String(req.query.market).toUpperCase() : 'ALL';
+    const ownerKey = req.query.ownerKey ? String(req.query.ownerKey) : 'ALL';
+    const accountKey = req.query.accountKey ? String(req.query.accountKey) : undefined;
+    const portfolio = loadPortfolioGroups();
+    const fxObj = await getUsdKrwRate().catch(() => ({ rate: 1350 }));
+    const exchangeRate = typeof fxObj === 'object' ? Number(fxObj?.rate || 1350) : Number(fxObj || 1350);
+
+    const summary = getMonthlyRealizedSummary({
+      year,
+      market,
+      ownerKey,
+      accountKey,
+      portfolioGroups: portfolio.groups || [],
+      exchangeRate
+    });
+    res.json({ exchangeRate, ...summary });
+  } catch (err) {
+    console.error('Monthly realized summary error:', err.message);
+    res.status(500).json({ error: err.message || '월별 실현수익 조회 실패' });
+  }
+});
+
+app.post('/api/trades/sync', async (req, res) => {
+  try {
+    const mode = req.body?.mode === 'full' ? 'full' : 'incremental';
+    const startDate = req.body?.startDate ? String(req.body.startDate) : undefined;
+    const autoDiscoverYears = Boolean(req.body?.autoDiscoverYears);
+    const year = req.body?.year ? String(req.body.year) : undefined;
+    const market = req.body?.market ? String(req.body.market).toUpperCase() : 'ALL';
+    const ownerKey = req.body?.ownerKey ? String(req.body.ownerKey) : 'ALL';
+    const accountKey = req.body?.accountKey ? String(req.body.accountKey) : undefined;
+
+    const portfolio = loadPortfolioGroups();
+    const fxObj = await getUsdKrwRate().catch(() => ({ rate: 1350 }));
+    const exchangeRate = typeof fxObj === 'object' ? Number(fxObj?.rate || 1350) : Number(fxObj || 1350);
+
+    const syncReport = await syncBrokerTrades({
+      mode,
+      startDate,
+      autoDiscoverYears,
+      exchangeRate,
+      portfolioGroups: portfolio.groups || [],
+      accountKey
+    });
+
+    const summary = getMonthlyRealizedSummary({
+      year,
+      market,
+      ownerKey,
+      accountKey,
+      portfolioGroups: portfolio.groups || [],
+      exchangeRate
+    });
+
+    res.json({
+      status: 'ok',
+      exchangeRate,
+      syncReport,
+      ...summary
+    });
+  } catch (err) {
+    console.error('Broker trades sync error:', err.message);
+    res.status(400).json({ error: err.message || '거래내역 동기화 실패' });
+  }
+});
+
+app.post('/api/trades/override', async (req, res) => {
+  try {
+    const {
+      accountKey,
+      filterAccountKey,
+      tradeId,
+      manualCostBasis,
+      manualGainUsd,
+      manualGainKrw,
+      manualNote,
+      applyToSameMonthStock,
+      reset,
+      year,
+      market,
+      ownerKey
+    } = req.body || {};
+
+    const result = overrideTradeAdjustment({
+      accountKey,
+      tradeId,
+      manualCostBasis,
+      manualGainUsd,
+      manualGainKrw,
+      manualNote,
+      applyToSameMonthStock: Boolean(applyToSameMonthStock),
+      reset: Boolean(reset)
+    });
+
+    const portfolio = loadPortfolioGroups();
+    const fxObj = await getUsdKrwRate().catch(() => ({ rate: 1350 }));
+    const exchangeRate = typeof fxObj === 'object' ? Number(fxObj?.rate || 1350) : Number(fxObj || 1350);
+
+    const summary = getMonthlyRealizedSummary({
+      year: year ? String(year) : undefined,
+      market: market ? String(market).toUpperCase() : 'ALL',
+      ownerKey: ownerKey ? String(ownerKey) : 'ALL',
+      accountKey: filterAccountKey ? String(filterAccountKey) : undefined,
+      portfolioGroups: portfolio.groups || [],
+      exchangeRate
+    });
+
+    res.json({
+      status: 'ok',
+      overrideResult: result,
+      exchangeRate,
+      ...summary
+    });
+  } catch (err) {
+    console.error('Trade override error:', err.message);
+    res.status(400).json({ error: err.message || '매도 내역 보정 저장 실패' });
+  }
+});
+
+// --- OpenAPI 전 증권사(KB · 키움 · 나무) 실제 수령 배당금 원장 & 증분 동기화 엔드포인트 ---
+
+app.get('/api/dividends/actual', async (req, res) => {
+  try {
+    const accountKey = req.query.accountKey ? String(req.query.accountKey) : undefined;
+    const year = req.query.year ? String(req.query.year) : undefined;
+    const fxObj = await getUsdKrwRate().catch(() => ({ rate: 1350 }));
+    const exchangeRate = typeof fxObj === 'object' ? Number(fxObj?.rate || 1350) : Number(fxObj || 1350);
+
+    const summary = getActualDividendsSummary({
+      accountKey,
+      year,
+      exchangeRate
+    });
+    res.json({ exchangeRate, ...summary });
+  } catch (err) {
+    console.error('Actual dividends error:', err.message);
+    res.status(500).json({ error: err.message || '실제 수령 배당금 조회 실패' });
+  }
+});
+
+app.post('/api/dividends/actual/sync', async (req, res) => {
+  try {
+    const accountKey = req.body?.accountKey ? String(req.body.accountKey) : undefined;
+    const mode = req.body?.mode === 'full' ? 'full' : 'incremental';
+    const autoDiscoverYears = Boolean(req.body?.autoDiscoverYears);
+    const startDate = req.body?.startDate ? String(req.body.startDate) : undefined;
+    const year = req.body?.year ? String(req.body.year) : undefined;
+
+    const portfolio = loadPortfolioGroups();
+    const fxObj = await getUsdKrwRate().catch(() => ({ rate: 1350 }));
+    const exchangeRate = typeof fxObj === 'object' ? Number(fxObj?.rate || 1350) : Number(fxObj || 1350);
+
+    const syncReport = await syncActualDividends({
+      accountKey,
+      mode,
+      autoDiscoverYears,
+      startDate,
+      exchangeRate,
+      portfolioGroups: portfolio.groups || []
+    });
+
+    const summary = getActualDividendsSummary({
+      accountKey,
+      year,
+      exchangeRate
+    });
+
+    res.json({
+      status: 'ok',
+      exchangeRate,
+      syncReport,
+      ...summary
+    });
+  } catch (err) {
+    console.error('Actual dividends sync error:', err.message);
+    res.status(400).json({ error: err.message || '배당 입금 내역 동기화 실패' });
+  }
+});
+
+// --- KB증권 OpenAPI 실제 수령 배당금 원장 & 증분 동기화 엔드포인트 (호환 유지) ---
+
+app.get('/api/kbsec/dividends', async (req, res) => {
+  try {
+    const profileId = req.query.profileId ? String(req.query.profileId) : undefined;
+    const year = req.query.year ? String(req.query.year) : undefined;
+    const fxObj = await getUsdKrwRate().catch(() => ({ rate: 1350 }));
+    const exchangeRate = typeof fxObj === 'object' ? Number(fxObj?.rate || 1350) : Number(fxObj || 1350);
+
+    const summary = getKbActualDividendsSummary({
+      profileId,
+      year,
+      exchangeRate
+    });
+    res.json({ exchangeRate, ...summary });
+  } catch (err) {
+    console.error('KBSEC actual dividends error:', err.message);
+    res.status(500).json({ error: err.message || 'KB증권 실제 수령 배당금 조회 실패' });
+  }
+});
+
+app.post('/api/kbsec/dividends/sync', async (req, res) => {
+  try {
+    const profileId = req.body?.profileId ? String(req.body.profileId) : undefined;
+    const mode = req.body?.mode === 'full' ? 'full' : 'incremental';
+    const autoDiscoverYears = Boolean(req.body?.autoDiscoverYears);
+    const startDate = req.body?.startDate ? String(req.body.startDate) : undefined;
+    const year = req.body?.year ? String(req.body.year) : undefined;
+
+    const fxObj = await getUsdKrwRate().catch(() => ({ rate: 1350 }));
+    const exchangeRate = typeof fxObj === 'object' ? Number(fxObj?.rate || 1350) : Number(fxObj || 1350);
+
+    const syncReport = await syncKbDividends({
+      profileId,
+      mode,
+      autoDiscoverYears,
+      startDate,
+      exchangeRate
+    });
+
+    const summary = getKbActualDividendsSummary({
+      profileId,
+      year,
+      exchangeRate
+    });
+
+    res.json({
+      status: 'ok',
+      exchangeRate,
+      syncReport,
+      ...summary
+    });
+  } catch (err) {
+    console.error('KBSEC dividends sync error:', err.message);
+    res.status(400).json({ error: err.message || 'KB증권 배당금 내역 동기화 실패' });
   }
 });
 

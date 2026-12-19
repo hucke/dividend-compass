@@ -25,6 +25,9 @@ const ALLOWED_READ_ONLY_PATHS = new Set([
   '/api/v1/ssqm2932', // 국내주식 잔고현황 조회(결제기준)
   '/api/v1/ssqm1801', // 국내주식 보유주식 조회
   '/api/v1/ssqm0004', // 국내주식 예수금내역
+  '/api/v1/ssqm2442', // 국내주식 일자별 실현손익 조회
+  '/api/v1/ssqm2392', // 국내주식 기간별 매매손익현황 조회
+  '/api/v1/swqa2301', // 계좌 거래내역(입출금/매매/배당) 조회
   '/api/v1/spqm2226', // 해외주식 계좌잔고평가조회
   '/api/v1/skqm3350', // 해외주식 주문가능금액현황조회 (외화 예수금)
   '/api/v1/spqm3390', // 해외주식 계좌증거금조회
@@ -380,12 +383,15 @@ function extractRecords(dataBody) {
 function normalizeKrCode(raw) {
   const s = String(raw || '').trim().toUpperCase();
   if (!s) return '';
-  // ISIN 형태 (예: KR7005930003) -> 6자리 단축코드 추출
+  // ISIN 형태 (예: KR7005930003, KR70052D0006) -> 6자리 단축코드 추출
   const isinMatch = s.match(/^KR\d([0-9A-Z]{6})\d{3}$/);
   if (isinMatch) return isinMatch[1];
-  // 앞자리 A/Q/J 등 접두사가 붙은 국내 7자리 코드(예: A005930)만 접두사 제거 (TLT 등 영문 티커 손상 방지)
-  const prefixedKr = s.match(/^[A-Z](\d{5}[0-9A-Z])$/);
-  if (prefixedKr) return prefixedKr[1];
+  // 앞자리 A/Q/J 접두사가 붙은 국내 7자리 코드(예: A005930, A0052D0, Q530036) 접두사 제거
+  // (순수 영문 미국 티커 TLT/SCHD 등은 숫자가 없으므로 손상 방지)
+  const prefixedKr = s.match(/^[AQJ]([0-9A-Z]{6})$/);
+  if (prefixedKr && (prefixedKr[1].match(/\d/g) || []).length >= 3) {
+    return prefixedKr[1];
+  }
   return s;
 }
 
@@ -753,30 +759,67 @@ export async function fetchKbKrBalance(profileId) {
     pickFirstNum(balBody, ['nt_asts_val_amt', 'tot_asts_amt', 'tot_asts_val_amt', 'prsm_asts_amt'])
   );
 
-  let deposit = Math.max(
-    0,
-    pickFirstNum(balBody, ['dnca_tot_amt', 'dps_amt', 'entr', 'd2_dps_amt', 'cash_bal_amt']) ||
-      (totalAsset > totalEval ? totalAsset - totalEval : 0)
-  );
-  let d2Deposit = pickFirstNum(balBody, ['d2_dps_amt', 'nxdy_excc_amt', 'd2_entr']) || deposit;
+  const hasExplicitBalDeposit =
+    balBody?.dy_tfnd !== undefined ||
+    balBody?.nxt2_dy_tfnd !== undefined ||
+    balBody?.ndy_tfnd !== undefined ||
+    balBody?.dnca_tot_amt !== undefined ||
+    balBody?.dps_amt !== undefined;
 
-  // 예수금 상세 조회 (SSQM0004) 보조 호출
+  let deposit = hasExplicitBalDeposit
+    ? Math.max(
+        0,
+        pickFirstNum(balBody, [
+          'dy_tfnd',
+          'tdy_tfnd_amt',
+          'dnca_tot_amt',
+          'dps_amt',
+          'entr',
+          'nxt2_dy_tfnd',
+          'd2_dps_amt',
+          'cash_bal_amt'
+        ])
+      )
+    : Math.max(0, totalAsset > totalEval ? totalAsset - totalEval : 0);
+
+  let d2Deposit = hasExplicitBalDeposit
+    ? Math.max(
+        0,
+        pickFirstNum(balBody, ['nxt2_dy_tfnd', 'd2_dps_amt', 'nxdy_excc_amt', 'd2_entr', 'ndy_tfnd', 'dy_tfnd'])
+      )
+    : deposit;
+
+  // 예수금 상세 조회 (SSQM0004) 보조 호출 — 0원 응답도 정확히 0원으로 반영
   try {
     await sleep(200);
     const { dataBody: depBody } = await callKbSec(profileId, '/api/v1/ssqm0004', {
       is_no: ''
     });
-    const d0 = pickFirstNum(depBody, ['dnca_tot_amt', 'dps_amt', 'd0_dps_amt', 'entr', 'cash_amt']);
-    const d2 = pickFirstNum(depBody, [
-      'd2_dps_amt',
-      'prvs_rcdl_excc_amt',
-      'd2_entr',
-      'nxdy2_dps_amt',
-      'dnca_d2_amt'
-    ]);
-    if (d0 !== 0 || d2 !== 0) {
-      deposit = d0 || d2;
-      d2Deposit = d2 || d0;
+    const hasDepFields =
+      depBody?.tdy_tfnd_amt !== undefined ||
+      depBody?.nxt2_dy_tfnd !== undefined ||
+      depBody?.ndy_tfnd !== undefined ||
+      depBody?.dnca_tot_amt !== undefined ||
+      depBody?.d2_dps_amt !== undefined;
+    if (hasDepFields) {
+      const d0 = Math.max(
+        0,
+        pickFirstNum(depBody, ['tdy_tfnd_amt', 'dy_tfnd', 'dnca_tot_amt', 'dps_amt', 'd0_dps_amt', 'entr', 'cash_amt'])
+      );
+      const d2 = Math.max(
+        0,
+        pickFirstNum(depBody, [
+          'nxt2_dy_tfnd',
+          'd2_dps_amt',
+          'prvs_rcdl_excc_amt',
+          'd2_entr',
+          'nxdy2_dps_amt',
+          'dnca_d2_amt',
+          'ndy_tfnd'
+        ])
+      );
+      deposit = d0;
+      d2Deposit = d2;
     }
   } catch (err) {
     console.warn('KBSEC SSQM0004 fallback warning:', err.message);
@@ -1064,5 +1107,369 @@ export async function testKbSecConnection(profileId) {
     usCount,
     message: detailMsg,
     testedAt: new Date().toISOString()
+  };
+}
+
+/**
+ * KB증권 국내주식 기간별 실현손익 조회 (SSQM2442 일자별 실현손익)
+ */
+export async function fetchKbKrRealizedTrades(
+  profileId,
+  { startDate, endDate } = {}
+) {
+  const nowKst = new Date(Date.now() + 9 * 60 * 60 * 1000);
+  const pad = (n) => String(n).padStart(2, '0');
+  const defaultYear = nowKst.getUTCFullYear();
+  const cleanStart =
+    String(startDate || `${defaultYear}0101`).replace(/[^0-9]/g, '').slice(0, 8) ||
+    `${defaultYear}0101`;
+  const cleanEnd =
+    String(
+      endDate ||
+        `${defaultYear}${pad(nowKst.getUTCMonth() + 1)}${pad(nowKst.getUTCDate())}`
+    )
+      .replace(/[^0-9]/g, '')
+      .slice(0, 8);
+
+  const allRows = [];
+  let nxtKey = '';
+  let rootBody = {};
+
+  for (let page = 0; page < 15; page++) {
+    if (page > 0) await sleep(200);
+    const { dataBody } = await callKbSec(profileId, '/api/v1/ssqm2442', {
+      inq_strt_dt: cleanStart,
+      inq_end_dt: cleanEnd,
+      is_cd: '',
+      ...(nxtKey ? { nxt_key: nxtKey } : {})
+    });
+    if (page === 0) rootBody = dataBody || {};
+
+    const rows = extractRecords(dataBody);
+    allRows.push(...rows);
+
+    const nextKeyCandidate = String(
+      dataBody?.nxt_key || dataBody?.next_key || dataBody?.o_nxt_key || ''
+    ).trim();
+    if (nextKeyCandidate && nextKeyCandidate !== nxtKey && rows.length > 0) {
+      nxtKey = nextKeyCandidate;
+    } else {
+      break;
+    }
+  }
+
+  const trades = [];
+  for (let idx = 0; idx < allRows.length; idx++) {
+    const row = allRows[idx];
+    const rowDate = String(
+      pickFirstValue(row, ['trd_dt', 'ordr_dt', 'dl_dt', 'ccl_dt', 'dt', 'inq_dt']) || ''
+    )
+      .replace(/[^0-9]/g, '')
+      .slice(0, 8);
+    const rawCode = pickFirstValue(row, ['is_cd', 'stnd_is_cd', 'is_no', 'shrt_is_cd', 'stk_cd']);
+    const code = normalizeKrCode(rawCode);
+    const name = String(
+      pickFirstValue(row, ['is_nm', 'kor_is_nm', 'stk_nm', 'hngl_is_nm']) || code
+    ).trim();
+    const qty = Math.abs(
+      parseKbNum(pickFirstValue(row, ['sell_q', 'ccl_q', 'trd_q', 'qty', 'dl_q', 'ordr_q']))
+    );
+    if (!rowDate || !code || qty <= 0) continue;
+
+    const buyPrice = Math.abs(
+      parseKbNum(pickFirstValue(row, ['buy_upr', 'pchs_upr', 'avg_buy_upr', 'buy_p', 'pchs_p']))
+    );
+    const sellPrice = Math.abs(
+      parseKbNum(pickFirstValue(row, ['sell_upr', 'ccl_upr', 'trd_upr', 'sell_p', 'ccl_p']))
+    );
+    const sellAmountKrw =
+      Math.abs(parseKbNum(pickFirstValue(row, ['sell_a', 'ccl_a', 'trd_a', 'sell_amt']))) ||
+      Math.round(sellPrice * qty);
+    const feeKrw = Math.abs(
+      Math.round(parseKbNum(pickFirstValue(row, ['cmsn', 'trd_cmsn', 'fee', 'tot_cmsn']) || 0))
+    );
+    const taxKrw = Math.abs(
+      Math.round(parseKbNum(pickFirstValue(row, ['tax', 'trd_tax', 'sec_tax', 'tot_tax']) || 0))
+    );
+    const rawPl = pickFirstValue(row, ['rlz_pl', 'sell_pl', 'trd_pl', 'pl_a', 'rlzt_pl', 'evlt_pl']);
+    const realizedGainKrw =
+      rawPl !== undefined && rawPl !== null && rawPl !== ''
+        ? Math.round(parseKbNum(rawPl))
+        : Math.round((sellPrice - buyPrice) * qty - feeKrw - taxKrw);
+
+    trades.push({
+      date: rowDate,
+      time: '',
+      dealNo: String(pickFirstValue(row, ['dl_sq', 'trd_sq', 'ordr_no']) || idx + 1),
+      code,
+      name,
+      side: 'SELL',
+      quantity: qty,
+      price: sellPrice,
+      costBasis: buyPrice,
+      amount: Math.round(sellAmountKrw),
+      fee: feeKrw + taxKrw,
+      feeKrw,
+      taxKrw,
+      realizedGainKrw,
+      currency: 'KRW',
+      calcSource: 'api'
+    });
+  }
+
+  return {
+    startDate: cleanStart,
+    endDate: cleanEnd,
+    rawRowCount: allRows.length,
+    trades,
+    rspMsg: String(rootBody?.o_msg || rootBody?.msg || '')
+  };
+}
+
+/**
+ * KB증권 해외주식 기간별 매매손익 조회 (SPQM2207)
+ */
+export async function fetchKbUsRealizedTrades(
+  profileId,
+  { startDate, endDate, exchangeRate = 1350 } = {}
+) {
+  const nowKst = new Date(Date.now() + 9 * 60 * 60 * 1000);
+  const pad = (n) => String(n).padStart(2, '0');
+  const defaultYear = nowKst.getUTCFullYear();
+  const cleanStart =
+    String(startDate || `${defaultYear}0101`).replace(/[^0-9]/g, '').slice(0, 8) ||
+    `${defaultYear}0101`;
+  const cleanEnd =
+    String(
+      endDate ||
+        `${defaultYear}${pad(nowKst.getUTCMonth() + 1)}${pad(nowKst.getUTCDate())}`
+    )
+      .replace(/[^0-9]/g, '')
+      .slice(0, 8);
+
+  const { dataBody } = await callKbSec(profileId, '/api/v1/spqm2207', {
+    strt_ordr_dt: cleanStart,
+    end_ordr_dt: cleanEnd,
+    stnd_is_cd: '',
+    std_crncy_f: '1',
+    exch_r_aplc_f: '1',
+    frgn_stk_mgn_ccd: ''
+  });
+
+  const allRows = extractRecords(dataBody);
+  const trades = [];
+
+  for (let idx = 0; idx < allRows.length; idx++) {
+    const row = allRows[idx];
+    const rowDate = String(
+      pickFirstValue(row, ['ordr_dt', 'trd_dt', 'dl_dt', 'ccl_dt', 'dt']) || ''
+    )
+      .replace(/[^0-9]/g, '')
+      .slice(0, 8);
+    const code = String(
+      pickFirstValue(row, ['ovrs_pdno', 'is_cd', 'sym_cd', 'stnd_is_cd', 'stk_cd']) || ''
+    )
+      .trim()
+      .toUpperCase();
+    const name = String(
+      pickFirstValue(row, ['is_nm', 'kor_is_nm', 'ovrs_item_name', 'eng_is_nm']) || code
+    ).trim();
+    const qty = Math.abs(
+      parseKbNum(pickFirstValue(row, ['sell_q', 'ccl_q', 'trd_q', 'qty', 'dl_q']))
+    );
+    if (!rowDate || !code || qty <= 0) continue;
+
+    const buyPrice = Math.abs(
+      parseKbNum(pickFirstValue(row, ['buy_upr', 'pchs_upr', 'frgn_buy_upr', 'avg_buy_upr']))
+    );
+    const sellPrice = Math.abs(
+      parseKbNum(pickFirstValue(row, ['sell_upr', 'ccl_upr', 'frgn_sell_upr', 'trd_upr']))
+    );
+    const fx =
+      Math.abs(parseKbNum(pickFirstValue(row, ['exch_r', 'aplc_exch_r', 'fx_rt']))) ||
+      Number(exchangeRate || 1350);
+    const amountUsd =
+      Math.abs(parseKbNum(pickFirstValue(row, ['frgn_sell_a', 'sell_a', 'ccl_a']))) ||
+      Number((sellPrice * qty).toFixed(2));
+    const feeUsd = Math.abs(
+      parseKbNum(pickFirstValue(row, ['frgn_cmsn', 'cmsn', 'tot_fee', 'fee']) || 0)
+    );
+    const rawPlUsd = pickFirstValue(row, ['frgn_rlz_pl', 'frgn_sell_pl', 'frgn_pl_a', 'rlz_pl']);
+    const rawPlKrw = pickFirstValue(row, ['krw_rlz_pl', 'won_rlz_pl', 'krw_sell_pl']);
+
+    const realizedGainUsd =
+      rawPlUsd !== undefined && rawPlUsd !== null && rawPlUsd !== ''
+        ? Number(parseKbNum(rawPlUsd).toFixed(2))
+        : Number(((sellPrice - buyPrice) * qty - feeUsd).toFixed(2));
+    const realizedGainKrw =
+      rawPlKrw !== undefined && rawPlKrw !== null && rawPlKrw !== ''
+        ? Math.round(parseKbNum(rawPlKrw))
+        : Math.round(realizedGainUsd * fx);
+
+    trades.push({
+      date: rowDate,
+      time: '',
+      dealNo: String(pickFirstValue(row, ['dl_sq', 'ordr_no']) || idx + 1),
+      code,
+      name,
+      side: 'SELL',
+      quantity: qty,
+      price: sellPrice,
+      costBasis: buyPrice,
+      amount: Number(amountUsd.toFixed(2)),
+      fee: Number(feeUsd.toFixed(2)),
+      fxRate: fx,
+      directKrw: realizedGainKrw,
+      directUsd: realizedGainUsd,
+      currency: 'USD',
+      calcSource: 'api'
+    });
+  }
+
+  return {
+    startDate: cleanStart,
+    endDate: cleanEnd,
+    rawRowCount: allRows.length,
+    trades,
+    rspMsg: String(dataBody?.o_msg || dataBody?.msg || '')
+  };
+}
+
+/**
+ * KB증권 계좌 거래내역(SWQA2301)에서 실제 수령한 배당금/분배금 입금 내역 조회
+ * - nxt_key 기반 연속조회(최대 100페이지)
+ * - 원화 배당(dl_amt 세전, ec_amt 세후 실수령, incm_tx/rsdnt_tx/tx 원천징수 세금) 및
+ *   외화 배당(fcrncy_amt, crncy_clsf_nm=USD 등) 모두 지원
+ */
+export async function fetchKbDividendHistory(
+  profileId,
+  { startDate, endDate, exchangeRate = 1350, maxPages = 100 } = {}
+) {
+  const nowKst = new Date(Date.now() + 9 * 60 * 60 * 1000);
+  const pad = (n) => String(n).padStart(2, '0');
+  const defaultYear = nowKst.getUTCFullYear();
+  const cleanStart =
+    String(startDate || `${defaultYear}0101`).replace(/[^0-9]/g, '').slice(0, 8) ||
+    `${defaultYear}0101`;
+  const cleanEnd =
+    String(
+      endDate ||
+        `${defaultYear}${pad(nowKst.getUTCMonth() + 1)}${pad(nowKst.getUTCDate())}`
+    )
+      .replace(/[^0-9]/g, '')
+      .slice(0, 8);
+
+  const allRows = [];
+  let nxtKey = '';
+  let rootBody = {};
+
+  for (let page = 0; page < maxPages; page++) {
+    if (page > 0) await sleep(150);
+    const { dataBody } = await callKbSec(profileId, '/api/v1/swqa2301', {
+      strt_dt: cleanStart,
+      end_dt: cleanEnd,
+      srt_clsf: '2', // 최근순
+      ...(nxtKey ? { nxt_key: nxtKey } : {})
+    });
+    if (page === 0) rootBody = dataBody || {};
+
+    const rows = extractRecords(dataBody);
+    allRows.push(...rows);
+
+    const nextKeyCandidate = String(
+      dataBody?.nxt_key || dataBody?.next_key || dataBody?.o_nxt_key || ''
+    ).trim();
+    if (nextKeyCandidate && nextKeyCandidate !== nxtKey && rows.length > 0) {
+      nxtKey = nextKeyCandidate;
+    } else {
+      break;
+    }
+  }
+
+  const fxFallback = Number(exchangeRate || 1350);
+  const dividends = [];
+
+  for (let idx = 0; idx < allRows.length; idx++) {
+    const row = allRows[idx];
+    const smryNm = String(row.smry_nm || '').trim();
+    const smryTypCd = String(row.smry_typ_cd || '').trim();
+    // 배당금/분배금 입금 건 필터 (smry_typ_cd='011' 또는 적요명에 배당/분배 포함, 세금환급 등 취소 제외)
+    const isDividend =
+      smryTypCd === '011' || (/배당|분배/.test(smryNm) && !/대체|입고|출고|매수|매도/.test(smryNm));
+    if (!isDividend) continue;
+
+    const rowDate = String(row.dl_dt || '').replace(/[^0-9]/g, '').slice(0, 8);
+    if (rowDate.length !== 8) continue;
+
+    const dealSq = String(row.dl_sq || idx + 1).trim();
+    const rawIsin = String(row.stnd_is_cd || '').trim().toUpperCase();
+    const code = normalizeKrCode(rawIsin) || rawIsin;
+    const name = String(row.is_nm || code || '배당금').trim();
+
+    const curRaw = String(row.crncy_clsf_nm || '').trim().toUpperCase();
+    const fcrncyAmt = Math.abs(parseKbNum(row.fcrncy_amt || 0));
+    const dlAmtKrw = Math.abs(Math.round(parseKbNum(row.dl_amt || 0)));
+    const ecAmtKrw = Math.abs(Math.round(parseKbNum(row.ec_amt || 0)));
+    const incmTaxKrw = Math.abs(Math.round(parseKbNum(row.incm_tx || 0)));
+    const rsdntTaxKrw = Math.abs(Math.round(parseKbNum(row.rsdnt_tx || 0)));
+    const totalTaxKrw = Math.abs(Math.round(parseKbNum(row.tx || 0))) || incmTaxKrw + rsdntTaxKrw;
+    const rowFx = Math.abs(parseKbNum(row.exch_r || 0)) || fxFallback;
+
+    const isForeign = Boolean(curRaw && curRaw !== 'KRW') || (fcrncyAmt > 0 && ecAmtKrw === 0 && dlAmtKrw === 0);
+
+    if (isForeign) {
+      const currency = curRaw || 'USD';
+      const netForeign = Number(fcrncyAmt.toFixed(2));
+      if (netForeign <= 0) continue;
+      // 외화 배당의 경우 원천징수 후 외화 순입금액이 fcrncy_amt로 기록됨
+      const netKrw = Math.round(netForeign * rowFx);
+      const grossKrw = netKrw + totalTaxKrw;
+
+      dividends.push({
+        date: rowDate,
+        dealSq,
+        code,
+        isin: rawIsin,
+        name,
+        smryNm: smryNm || '배당금 입금',
+        currency,
+        grossAmount: netForeign,
+        netAmount: netForeign,
+        taxAmount: 0,
+        grossKrw,
+        netKrw,
+        taxKrw: totalTaxKrw,
+        fxRate: rowFx
+      });
+    } else {
+      const netKrw = ecAmtKrw > 0 ? ecAmtKrw : Math.max(0, dlAmtKrw - totalTaxKrw);
+      const grossKrw = dlAmtKrw > 0 ? dlAmtKrw : netKrw + totalTaxKrw;
+      if (netKrw <= 0 && grossKrw <= 0) continue;
+
+      dividends.push({
+        date: rowDate,
+        dealSq,
+        code,
+        isin: rawIsin,
+        name,
+        smryNm: smryNm || '배당금 입금',
+        currency: 'KRW',
+        grossAmount: grossKrw,
+        netAmount: netKrw,
+        taxAmount: totalTaxKrw,
+        grossKrw,
+        netKrw,
+        taxKrw: totalTaxKrw,
+        fxRate: 1
+      });
+    }
+  }
+
+  return {
+    startDate: cleanStart,
+    endDate: cleanEnd,
+    rawRowCount: allRows.length,
+    dividends,
+    rspMsg: String(rootBody?.o_msg || rootBody?.msg || '')
   };
 }

@@ -201,11 +201,15 @@ export const DividendCalendarView: React.FC<DividendCalendarViewProps> = ({
   }, [year, month, currentMonthPrefix]);
 
   const displayedListEvents = useMemo(() => {
-    const payOnly = monthEvents.filter((ev) => ev.eventType === 'PAY');
-    if (selectedDate) {
-      return payOnly.filter((ev) => ev.date === selectedDate);
-    }
-    return payOnly;
+    const base = selectedDate
+      ? monthEvents.filter((ev) => ev.date === selectedDate)
+      : monthEvents;
+    return [...base].sort((a, b) => {
+      const dateCmp = a.date.localeCompare(b.date);
+      if (dateCmp !== 0) return dateCmp;
+      if (a.eventType === b.eventType) return a.name.localeCompare(b.name, 'ko');
+      return a.eventType === 'PAY' ? -1 : 1;
+    });
   }, [monthEvents, selectedDate]);
 
   return (
@@ -528,11 +532,27 @@ export const DividendCalendarView: React.FC<DividendCalendarViewProps> = ({
           <div>
             <h3 className="text-base font-bold text-slate-900">
               {selectedDate
-                ? `${selectedDate} 배당 일정 (${displayedListEvents.length}건)`
-                : `${year}년 ${month + 1}월 전체 배당 일정 (${displayedListEvents.length}건)`}
+                ? `${selectedDate} ${
+                    eventFilter === 'PAY'
+                      ? '배당 지급 일정'
+                      : eventFilter === 'RECORD'
+                      ? '기준일/배당락일 일정'
+                      : '배당 일정'
+                  } (${displayedListEvents.length}건)`
+                : `${year}년 ${month + 1}월 ${
+                    eventFilter === 'PAY'
+                      ? '배당 지급 일정'
+                      : eventFilter === 'RECORD'
+                      ? '기준일/배당락일 일정'
+                      : '전체 배당 일정'
+                  } (${displayedListEvents.length}건)`}
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              지급일 기준 배당 일정입니다. (기준/락일은 상단 달력에 표시되며, 종목명 클릭 시 상세 조회로 이동합니다.)
+              {eventFilter === 'PAY'
+                ? '배당 지급일 일정입니다. 종목명 클릭 시 상세 조회로 이동합니다.'
+                : eventFilter === 'RECORD'
+                ? '배당 기준일 / 배당락일 일정입니다. 종목명 클릭 시 상세 조회로 이동합니다.'
+                : '배당 지급일 및 기준일/배당락일 전체 일정입니다. 종목명 클릭 시 상세 조회로 이동합니다.'}
             </p>
           </div>
           {selectedDate && (
@@ -596,14 +616,14 @@ export const DividendCalendarView: React.FC<DividendCalendarViewProps> = ({
                       {ev.quantity.toLocaleString()}주
                     </td>
                     <td className="py-3 px-4 text-right text-slate-700 whitespace-nowrap">
-                      {formatMoney(ev.dps, ev.currency, true)}
+                      {ev.dps > 0 ? formatMoney(ev.dps, ev.currency, true) : '-'}
                     </td>
                     <td
                       className={`py-3 px-4 text-right font-bold whitespace-nowrap ${
                         ev.eventType === 'PAY' ? 'text-emerald-700' : 'text-slate-600'
                       }`}
                     >
-                      {formatMoney(ev.totalAmount, ev.currency, true)}
+                      {ev.totalAmount > 0 ? formatMoney(ev.totalAmount, ev.currency, true) : '-'}
                     </td>
                     <td className="py-3 px-4 text-xs text-slate-500">
                       <div className="flex items-center gap-2">

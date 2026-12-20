@@ -10,7 +10,6 @@ import {
   ArrowDown,
   Search,
   BarChart3,
-  Users,
   Camera,
   History,
   CheckCircle2,
@@ -47,6 +46,7 @@ import {
 
 interface InvestmentOverviewPageProps {
   onSelectStock: (code: string) => void;
+  selectedOwnerKey: string;
 }
 
 type MarketFilter = 'ALL' | MarketType;
@@ -74,6 +74,7 @@ const TOP_COLORS = [
 
 export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
   onSelectStock,
+  selectedOwnerKey,
 }) => {
   const [data, setData] = useState<InvestmentOverviewResult | null>(null);
   const [loading, setLoading] = useState(true);
@@ -81,7 +82,6 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
 
   const [marketFilter, setMarketFilter] = useState<MarketFilter>('ALL');
   const [brokerFilter, setBrokerFilter] = useState<string>('ALL');
-  const [selectedOwnerKey, setSelectedOwnerKey] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [sortConfig, setSortConfig] = useState<{
     key: SortKey;
@@ -136,20 +136,6 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
         setSnapshotNotice('이번 주 투자 현황 스냅샷이 자동으로 저장되었습니다.');
         setTimeout(() => setSnapshotNotice(null), 4000);
       }
-      const keys = Array.from(
-        new Set(
-          (json.accountSummaries || []).map((a) => a.ownerKey).length > 0
-            ? (json.accountSummaries || []).map((a) => a.ownerKey)
-            : (json.holdings || []).flatMap((h) =>
-                h.accounts.map((acc) => getFundOwnerKey(acc.ownerType, acc.ownerLabel))
-              )
-        )
-      );
-      setSelectedOwnerKey((prev) => {
-        if (prev && (prev === 'ALL' || keys.includes(prev))) return prev;
-        if (keys.includes('SELF')) return 'SELF';
-        return keys[0] || 'ALL';
-      });
       await fetchSnapshots();
     } catch (err: any) {
       setError(err.message || '데이터 로딩 오류');
@@ -212,6 +198,11 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
   useEffect(() => {
     fetchInvestmentOverview();
   }, []);
+
+  // 좌측 사이드바에서 자금 용도 변경 시 증권사 필터 초기화
+  useEffect(() => {
+    setBrokerFilter('ALL');
+  }, [selectedOwnerKey]);
 
   const handleSort = (key: SortKey) => {
     setSortConfig((prev) => {
@@ -654,6 +645,9 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
             <div className="flex items-center gap-2.5 flex-wrap">
               <PieChartIcon className="w-6 h-6 text-emerald-600" />
               <h1 className="text-xl font-bold text-slate-900">종합 투자 현황</h1>
+              <span className="text-xs px-2.5 py-0.5 bg-emerald-50 text-emerald-700 font-bold rounded-full border border-emerald-200">
+                {activeOwnerLabel}
+              </span>
               <span className="text-xs px-2.5 py-0.5 bg-slate-100 text-slate-700 font-bold rounded-full border border-slate-200">
                 실시간 환율 1 USD = {data.exchangeRate.toLocaleString()}원
               </span>
@@ -727,7 +721,11 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
         )}
 
         {/* 서브탭 바: 현재 투자 현황 / 변화 비교 · 추이 */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 pb-4 border-t border-slate-100">
+        <div
+          className={`flex flex-wrap items-center justify-between gap-3 pt-3 ${
+            activeSubTab === 'current' ? 'pb-5 mb-5 border-b' : 'pb-1'
+          } border-t border-slate-100`}
+        >
           <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-bold">
             <button
               type="button"
@@ -787,77 +785,6 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
             주 1회 자동 스냅샷 저장 · 수동 저장으로 언제든 시점 비교 가능
           </span>
         </div>
-
-        {/* 자금 용도별 분리 탭 바 */}
-        {ownerTabs.length > 0 && (
-          <div
-            className={`flex flex-wrap items-center justify-between gap-3 pt-4 ${
-              activeSubTab === 'current' ? 'pb-5 mb-5 border-b' : ''
-            } border-t border-slate-100`}
-          >
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-bold text-slate-500 flex items-center gap-1 mr-1">
-                <Users className="w-3.5 h-3.5" />
-                자금 용도
-              </span>
-              {ownerTabs.map((tab) => {
-                const isSelected = effectiveOwnerKey === tab.ownerKey;
-                return (
-                  <button
-                    key={tab.ownerKey}
-                    type="button"
-                    onClick={() => {
-                      setSelectedOwnerKey(tab.ownerKey);
-                      setBrokerFilter('ALL');
-                    }}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold border transition-all ${
-                      isSelected
-                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
-                        : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300 hover:text-emerald-700'
-                    }`}
-                  >
-                    <span>{tab.ownerLabel}</span>
-                    <span
-                      className={`text-[10px] px-1.5 py-0.2 rounded-full ${
-                        isSelected ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
-                      }`}
-                    >
-                      {tab.count}계좌
-                    </span>
-                  </button>
-                );
-              })}
-              {ownerTabs.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedOwnerKey('ALL');
-                    setBrokerFilter('ALL');
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all ${
-                    effectiveOwnerKey === 'ALL'
-                      ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
-                      : 'bg-slate-50 text-slate-500 border-slate-200 hover:text-slate-800'
-                  }`}
-                >
-                  <span>전체 통합</span>
-                  <span
-                    className={`text-[10px] px-1.5 py-0.2 rounded-full ${
-                      effectiveOwnerKey === 'ALL'
-                        ? 'bg-white/20 text-white'
-                        : 'bg-slate-200/70 text-slate-500'
-                    }`}
-                  >
-                    {data.summary.totalAccountCount}계좌
-                  </span>
-                </button>
-              )}
-            </div>
-            <span className="text-[11px] text-slate-400">
-              현재 <strong className="text-slate-700">{activeOwnerLabel}</strong> 기준으로 집계 중
-            </span>
-          </div>
-        )}
 
         {activeSubTab === 'current' && (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

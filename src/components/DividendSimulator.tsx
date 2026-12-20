@@ -54,6 +54,7 @@ import {
   FUND_OWNER_OPTIONS,
   getAccountTypeLabel,
   getAccountTypeBadgeClass,
+  getFundOwnerKey,
   getFundOwnerLabel,
   getFundOwnerBadgeClass,
   isDefaultTaxLimitIncluded,
@@ -123,6 +124,8 @@ interface DividendSimulatorProps {
   setAfterTax: (val: boolean) => void;
   selectedGroupId?: string | null;
   onGroupChange?: (groupId: string) => void;
+  selectedOwnerKey?: string;
+  activeOwnerLabel?: string;
 }
 
 export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
@@ -130,7 +133,9 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
   afterTax,
   setAfterTax,
   selectedGroupId,
-  onGroupChange
+  onGroupChange,
+  selectedOwnerKey = 'ALL',
+  activeOwnerLabel
 }) => {
   const [groups, setGroups] = useState<PortfolioGroup[]>([]);
   const [activeGroupId, setActiveGroupId] = useState<string>('');
@@ -157,9 +162,9 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
   const [editGroupOwnerLabel, setEditGroupOwnerLabel] = useState<string>('');
   const [editGroupIncludeInTaxLimit, setEditGroupIncludeInTaxLimit] = useState<boolean>(true);
 
-  // 증권사 / 자금 용도 필터
+  // 증권사 필터 (자금 용도는 좌측 공용 사이드바에서 제어)
   const [selectedBrokerFilter, setSelectedBrokerFilter] = useState<string>('ALL');
-  const [selectedOwnerFilter, setSelectedOwnerFilter] = useState<string>('ALL');
+  const selfDispatchRef = useRef(false);
 
   // 예수금 인라인 수정 상태
   const [editingCash, setEditingCash] = useState(false);
@@ -278,10 +283,21 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
         const data = await res.json();
         if (Array.isArray(data.groups) && data.groups.length > 0) {
           setGroups(data.groups);
+          const ownerScoped =
+            selectedOwnerKey && selectedOwnerKey !== 'ALL'
+              ? data.groups.filter(
+                  (g: PortfolioGroup) =>
+                    getFundOwnerKey(g.ownerType, g.ownerLabel) === selectedOwnerKey
+                )
+              : data.groups;
+          const candidateGroups = ownerScoped.length > 0 ? ownerScoped : data.groups;
           const initialId =
-            selectedGroupId && data.groups.some((g: PortfolioGroup) => g.id === selectedGroupId)
+            selectedGroupId && candidateGroups.some((g: PortfolioGroup) => g.id === selectedGroupId)
               ? selectedGroupId
-              : data.activeGroupId || data.groups[0].id;
+              : data.activeGroupId &&
+                candidateGroups.some((g: PortfolioGroup) => g.id === data.activeGroupId)
+              ? data.activeGroupId
+              : candidateGroups[0].id;
           setActiveGroupId(initialId);
           setGroupsLoaded(true);
         }
@@ -290,8 +306,35 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
       }
     };
     loadGroups();
+
+    const handleExternalGroupsUpdated = () => {
+      if (selfDispatchRef.current) {
+        selfDispatchRef.current = false;
+        return;
+      }
+      loadGroups();
+    };
+    window.addEventListener('portfolio-groups-updated', handleExternalGroupsUpdated);
+    return () => window.removeEventListener('portfolio-groups-updated', handleExternalGroupsUpdated);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // 좌측 사이드바에서 자금 용도가 바뀌면 증권사 필터 초기화 및 해당 용도의 계좌로 자동 전환
+  useEffect(() => {
+    setSelectedBrokerFilter('ALL');
+    if (!groupsLoaded || groups.length === 0) return;
+    if (!selectedOwnerKey || selectedOwnerKey === 'ALL') return;
+    const matched = groups.filter(
+      (g) => getFundOwnerKey(g.ownerType, g.ownerLabel) === selectedOwnerKey
+    );
+    if (matched.length === 0) return;
+    if (!matched.some((g) => g.id === activeGroupId)) {
+      const nextId = matched[0].id;
+      setActiveGroupId(nextId);
+      onGroupChange?.(nextId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedOwnerKey, groupsLoaded]);
 
   // 외부(종합 현황 등)에서 selectedGroupId가 전달되면 활성 그룹 ID만 전환
   useEffect(() => {
@@ -319,6 +362,8 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
       });
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 2000);
+      selfDispatchRef.current = true;
+      window.dispatchEvent(new Event('portfolio-groups-updated'));
     } catch (e) {
       console.error('그룹 저장 실패:', e);
     }
@@ -495,9 +540,6 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
       };
     });
     setGroups(updatedGroups);
-    if (selectedOwnerFilter === oldLabel) {
-      setSelectedOwnerFilter(nextLabel);
-    }
     setRenamingOwnerLabel(null);
     saveGroupsToServer(updatedGroups, activeGroupId);
   };
@@ -526,7 +568,6 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
     setGroups(updatedGroups);
     setActiveGroupId(newId);
     setSelectedBrokerFilter('ALL');
-    setSelectedOwnerFilter('ALL');
     setNewGroupName('');
     setNewGroupCustomBroker('');
     setNewGroupOwnerLabel('');
@@ -905,20 +946,19 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
     <div className="space-y-6">
       {/* 1. 증권사 및 계좌(포트폴리오 그룹) 선택 바 */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
-        {/* 증권사별 · 자금 용도별 필터 바 */}
+        {/* 증권사별 필터 바 (자금 용도는 좌측 공용 사이드바에서 선택) */}
         {(() => {
-          const brokerList = Array.from(new Set(groups.map((g) => normalizeBrokerName(g.broker))));
-          const ownerKeys = Array.from(
-            new Set(groups.map((g) => getFundOwnerLabel(g.ownerType, g.ownerLabel)))
+          const ownerScopedGroups =
+            selectedOwnerKey && selectedOwnerKey !== 'ALL'
+              ? groups.filter(
+                  (g) => getFundOwnerKey(g.ownerType, g.ownerLabel) === selectedOwnerKey
+                )
+              : groups;
+          const brokerList = Array.from(
+            new Set(ownerScopedGroups.map((g) => normalizeBrokerName(g.broker)))
           );
-          const visibleGroups = groups.filter((g) => {
+          const visibleGroups = ownerScopedGroups.filter((g) => {
             if (selectedBrokerFilter !== 'ALL' && normalizeBrokerName(g.broker) !== selectedBrokerFilter) {
-              return false;
-            }
-            if (
-              selectedOwnerFilter !== 'ALL' &&
-              getFundOwnerLabel(g.ownerType, g.ownerLabel) !== selectedOwnerFilter
-            ) {
               return false;
             }
             return true;
@@ -928,6 +968,11 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
             <>
               <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
                 <div className="flex flex-wrap items-center gap-1.5">
+                  {activeOwnerLabel && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold mr-1">
+                      {activeOwnerLabel}
+                    </span>
+                  )}
                   <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 mr-1">
                     <Building2 className="w-3.5 h-3.5" />
                     증권사:
@@ -940,10 +985,10 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                         : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                     }`}
                   >
-                    전체 ({groups.length})
+                    전체 ({ownerScopedGroups.length})
                   </button>
                   {brokerList.map((b) => {
-                    const cnt = groups.filter((g) => normalizeBrokerName(g.broker) === b).length;
+                    const cnt = ownerScopedGroups.filter((g) => normalizeBrokerName(g.broker) === b).length;
                     return (
                       <button
                         key={b}
@@ -958,35 +1003,6 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                       </button>
                     );
                   })}
-                  {ownerKeys.length > 1 && (
-                    <>
-                      <span className="text-slate-300 mx-1">|</span>
-                      <span className="text-[11px] font-semibold text-slate-500 mr-0.5">용도:</span>
-                      <button
-                        onClick={() => setSelectedOwnerFilter('ALL')}
-                        className={`px-2 py-1 rounded-lg text-xs font-semibold transition-colors ${
-                          selectedOwnerFilter === 'ALL'
-                            ? 'bg-indigo-600 text-white'
-                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                        }`}
-                      >
-                        전체
-                      </button>
-                      {ownerKeys.map((oLabel) => (
-                        <button
-                          key={oLabel}
-                          onClick={() => setSelectedOwnerFilter(oLabel)}
-                          className={`px-2 py-1 rounded-lg text-xs font-semibold transition-colors ${
-                            selectedOwnerFilter === oLabel
-                              ? 'bg-indigo-600 text-white'
-                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                          }`}
-                        >
-                          {oLabel}
-                        </button>
-                      ))}
-                    </>
-                  )}
                 </div>
 
                 {/* 세전 / 세후 실수령액 토글 */}
@@ -2604,8 +2620,9 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
           setGroups(updatedGroups);
           setActiveGroupId(nextActiveId);
           setSelectedBrokerFilter('ALL');
-          setSelectedOwnerFilter('ALL');
           onGroupChange?.(nextActiveId);
+          selfDispatchRef.current = true;
+          window.dispatchEvent(new Event('portfolio-groups-updated'));
         }}
       />
 
@@ -2619,8 +2636,9 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
           setGroups(updatedGroups);
           setActiveGroupId(nextActiveId);
           setSelectedBrokerFilter('ALL');
-          setSelectedOwnerFilter('ALL');
           onGroupChange?.(nextActiveId);
+          selfDispatchRef.current = true;
+          window.dispatchEvent(new Event('portfolio-groups-updated'));
         }}
       />
 
@@ -2634,8 +2652,9 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
           setGroups(updatedGroups);
           setActiveGroupId(nextActiveId);
           setSelectedBrokerFilter('ALL');
-          setSelectedOwnerFilter('ALL');
           onGroupChange?.(nextActiveId);
+          selfDispatchRef.current = true;
+          window.dispatchEvent(new Event('portfolio-groups-updated'));
         }}
       />
     </div>

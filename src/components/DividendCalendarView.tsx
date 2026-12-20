@@ -21,6 +21,8 @@ interface DividendCalendarViewProps {
   setAfterTax: (val: boolean) => void;
   onSelectStock: (code: string) => void;
   onOpenApiManage?: () => void;
+  selectedOwnerKey?: string;
+  activeOwnerLabel?: string;
 }
 
 type EventFilter = 'ALL' | 'PAY' | 'RECORD';
@@ -32,6 +34,8 @@ export const DividendCalendarView: React.FC<DividendCalendarViewProps> = ({
   setAfterTax,
   onSelectStock,
   onOpenApiManage,
+  selectedOwnerKey = 'ALL',
+  activeOwnerLabel,
 }) => {
   const now = new Date();
   const [year, setYear] = useState<number>(now.getFullYear());
@@ -52,7 +56,11 @@ export const DividendCalendarView: React.FC<DividendCalendarViewProps> = ({
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/portfolio/calendar?afterTax=${afterTax}`);
+      const params = new URLSearchParams({
+        afterTax: String(afterTax),
+        ownerKey: selectedOwnerKey || 'ALL',
+      });
+      const res = await fetch(`/api/portfolio/calendar?${params.toString()}`);
       if (!res.ok) {
         throw new Error('배당 캘린더 데이터를 불러오지 못했습니다.');
       }
@@ -66,8 +74,10 @@ export const DividendCalendarView: React.FC<DividendCalendarViewProps> = ({
   };
 
   useEffect(() => {
+    setSelectedDate(null);
     fetchCalendar();
-  }, [afterTax]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [afterTax, selectedOwnerKey]);
 
   const handleSaveDartKey = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -225,7 +235,14 @@ export const DividendCalendarView: React.FC<DividendCalendarViewProps> = ({
               <CalendarDays className="w-6 h-6" />
             </div>
             <div>
-              <h1 className="text-xl font-bold text-slate-900">배당 캘린더</h1>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="text-xl font-bold text-slate-900">배당 캘린더</h1>
+                {activeOwnerLabel && (
+                  <span className="text-xs px-2.5 py-0.5 bg-emerald-50 text-emerald-700 font-bold rounded-full border border-emerald-200">
+                    {activeOwnerLabel}
+                  </span>
+                )}
+              </div>
               <p className="text-sm text-slate-500">
                 보유 종목의 DART 배당 공시, 국내 월배당 ETF 및 미국 주식 배당 일정을 한눈에 확인합니다.
               </p>

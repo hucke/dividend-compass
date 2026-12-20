@@ -1368,15 +1368,29 @@ function getMidMonthDateStr(year, month1to12, targetDay = 15, shiftForwardOnWeek
 
 app.get('/api/portfolio/calendar', async (req, res) => {
   const afterTax = req.query.afterTax === 'true';
+  const ownerKey = req.query.ownerKey ? String(req.query.ownerKey).trim() : 'ALL';
   try {
     const dartConfigured = Boolean(getDartApiKey());
     const { groups } = loadPortfolioGroups();
     const fx = await getUsdKrwRate();
     const exchangeRate = fx.rate || 1350;
 
-    // 모든 그룹에서 보유 종목 수집 (동일 종목 코드가 여러 그룹에 있으면 수량 합산 + 계좌 메타데이터 보존)
+    const resolveGroupOwnerKey = (g) => {
+      const oType = g.ownerType || 'SELF';
+      if (oType === 'OTHER') {
+        const lbl = (g.ownerLabel || '').trim() || '기타';
+        return `OTHER:${lbl}`;
+      }
+      return oType;
+    };
+    const scopedGroups =
+      ownerKey && ownerKey !== 'ALL'
+        ? groups.filter((g) => resolveGroupOwnerKey(g) === ownerKey)
+        : groups;
+
+    // 선택된 자금 용도 그룹에서 보유 종목 수집 (동일 종목 코드가 여러 그룹에 있으면 수량 합산 + 계좌 메타데이터 보존)
     const holdingMap = new Map();
-    groups.forEach((g) => {
+    scopedGroups.forEach((g) => {
       const accountMeta = {
         broker: g.broker || '미지정',
         accountName: g.name,

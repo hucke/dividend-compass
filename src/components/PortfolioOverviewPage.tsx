@@ -45,17 +45,20 @@ interface PortfolioOverviewPageProps {
   afterTax: boolean;
   setAfterTax: (val: boolean) => void;
   onSelectGroup: (groupId: string) => void;
+  selectedOwnerKey: string;
+  onSelectOwner?: (ownerKey: string) => void;
 }
 
 export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
   afterTax,
   setAfterTax,
-  onSelectGroup
+  onSelectGroup,
+  selectedOwnerKey,
+  onSelectOwner
 }) => {
   const [data, setData] = useState<PortfolioOverviewResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [selectedYear, setSelectedYear] = useState<string>('');
-  const [selectedOwnerKey, setSelectedOwnerKey] = useState<string>('');
   const [includedGroupIds, setIncludedGroupIds] = useState<string[] | null>(null);
 
   const fetchOverview = async () => {
@@ -70,14 +73,6 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
           if (prev === null) return allIds;
           const validPrev = prev.filter((id) => allIds.includes(id));
           return validPrev.length > 0 ? validPrev : allIds;
-        });
-        const ownerKeys: string[] = Array.from(
-          new Set(json.groups.map((g: any) => getFundOwnerKey(g.ownerType, g.ownerLabel)))
-        );
-        setSelectedOwnerKey((prev) => {
-          if (prev && (prev === 'ALL' || ownerKeys.includes(prev))) return prev;
-          if (ownerKeys.includes('SELF')) return 'SELF';
-          return ownerKeys[0] || 'ALL';
         });
       }
       if (json.availableYears && json.availableYears.length > 0) {
@@ -97,6 +92,16 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
     fetchOverview();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [afterTax]);
+
+  // 좌측 사이드바에서 자금 용도가 바뀌면 월별 차트 포함 계좌도 해당 용도로 자동 초기화
+  useEffect(() => {
+    if (!data?.groups) return;
+    const nextGroups =
+      selectedOwnerKey === 'ALL'
+        ? data.groups
+        : data.groups.filter((g) => getFundOwnerKey(g.ownerType, g.ownerLabel) === selectedOwnerKey);
+    setIncludedGroupIds(nextGroups.map((g) => g.id));
+  }, [selectedOwnerKey, data?.groups]);
 
   if (loading && !data) {
     return (
@@ -246,12 +251,7 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
   const selectedYearTotal = chartData.reduce((acc, cur) => acc + (cur.dividend || 0), 0);
 
   const handleSelectOwnerTab = (oKey: string) => {
-    setSelectedOwnerKey(oKey);
-    const nextGroups =
-      oKey === 'ALL'
-        ? data.groups
-        : data.groups.filter((g) => getFundOwnerKey(g.ownerType, g.ownerLabel) === oKey);
-    setIncludedGroupIds(nextGroups.map((g) => g.id));
+    onSelectOwner?.(oKey);
   };
 
   const handleToggleCalendarGroup = (groupId: string) => {
@@ -276,6 +276,9 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
               <h1 className="text-xl font-bold text-slate-900">
                 종합 배당 현황
               </h1>
+              <span className="text-xs px-2.5 py-0.5 bg-emerald-50 text-emerald-700 font-bold rounded-full border border-emerald-200">
+                {activeOwnerLabel}
+              </span>
               <span className="text-xs px-2.5 py-0.5 bg-indigo-50 text-indigo-700 font-bold rounded-full border border-indigo-200">
                 실시간 환율 1 USD = {data.exchangeRate.toLocaleString()}원
               </span>
@@ -299,67 +302,6 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
             </button>
           </div>
         </div>
-
-        {/* 자금 용도별 분리 탭 바 */}
-        {ownerTabs.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-4 pb-5 border-t border-slate-100">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-bold text-slate-500 flex items-center gap-1 mr-1">
-                <Users className="w-3.5 h-3.5" />
-                자금 용도
-              </span>
-              {ownerTabs.map((tab) => {
-                const isSelected = effectiveOwnerKey === tab.ownerKey;
-                return (
-                  <button
-                    key={tab.ownerKey}
-                    type="button"
-                    onClick={() => handleSelectOwnerTab(tab.ownerKey)}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold border transition-all ${
-                      isSelected
-                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
-                        : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-300 hover:text-indigo-700'
-                    }`}
-                  >
-                    <span>{tab.ownerLabel}</span>
-                    <span
-                      className={`text-[10px] px-1.5 py-0.2 rounded-full ${
-                        isSelected ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
-                      }`}
-                    >
-                      {tab.count}계좌
-                    </span>
-                  </button>
-                );
-              })}
-              {ownerTabs.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => handleSelectOwnerTab('ALL')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all ${
-                    effectiveOwnerKey === 'ALL'
-                      ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
-                      : 'bg-slate-50 text-slate-500 border-slate-200 hover:text-slate-800'
-                  }`}
-                >
-                  <span>전체 통합</span>
-                  <span
-                    className={`text-[10px] px-1.5 py-0.2 rounded-full ${
-                      effectiveOwnerKey === 'ALL'
-                        ? 'bg-white/20 text-white'
-                        : 'bg-slate-200/70 text-slate-500'
-                    }`}
-                  >
-                    {data.groups.length}계좌
-                  </span>
-                </button>
-              )}
-            </div>
-            <span className="text-[11px] text-slate-400">
-              현재 <strong className="text-slate-700">{activeOwnerLabel}</strong> 기준으로 집계 중
-            </span>
-          </div>
-        )}
 
         {/* 통합 요약 카드 3종 */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 border-t border-slate-100 pt-6">

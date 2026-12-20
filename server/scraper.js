@@ -269,7 +269,10 @@ export async function getUsdKrwRate() {
 const US_MONTHLY_DIVIDEND_CODES = new Set([
   'O', 'MAIN', 'STAG', 'AGNC', 'ADC', 'EPR', 'LTC', 'SLG',
   'JEPI', 'JEPI.K', 'JEPQ', 'JEPQ.O', 'DIVO', 'DIVO.K',
-  'QYLD', 'QYLD.O', 'XYLD', 'XYLD.K', 'RYLD', 'TSLY', 'NVDY', 'CONY', 'SPYI', 'QQQI'
+  'QYLD', 'QYLD.O', 'XYLD', 'XYLD.K', 'RYLD', 'TSLY', 'NVDY', 'CONY', 'MSTY', 'SPYI', 'QQQI',
+  // 미국 월배당 우선주 · 국채 · 채권 ETF
+  'PFF', 'PFF.O', 'PGX', 'PFFD',
+  'TLT', 'TLT.O', 'SGOV', 'SGOV.K', 'BIL', 'SHV', 'SHY', 'IEF', 'IEI', 'BND', 'AGG', 'LQD', 'HYG', 'JNK', 'USFR', 'TFLO'
 ]);
 
 // 1. 종목 & ETF 통합 검색 (market: 'KR' | 'US' | 'ALL')

@@ -95,8 +95,40 @@
 
 ## 🚀 설치 및 실행 방법
 
-### 1) 의존성 설치
+### 0) 사전 준비: Node.js 및 npm 설치
+이 프로젝트는 **Node.js**와 **npm** 환경에서 동작합니다.
+- **npm (Node Package Manager)**: 프로젝트 실행에 필요한 라이브러리(React, Express 등)를 자동으로 설치하고, 빌드·서버 실행 명령어(`npm run build`, `npm start`)를 실행해 주는 도구입니다. **Node.js를 설치하면 npm도 함께 자동 설치됩니다.**
+
+1. **Node.js 설치** (권장: **LTS 버전**, Node.js 20 이상)
+   - **Windows / macOS**: [Node.js 공식 사이트](https://nodejs.org)에서 **LTS** 설치 파일을 내려받아 기본 옵션으로 설치
+   - **Windows (`winget` 사용 시)**:
+     ```powershell
+     winget install OpenJS.NodeJS.LTS
+     ```
+   - **macOS (`Homebrew` 사용 시)**:
+     ```bash
+     brew install node@22
+     ```
+   - **Ubuntu / Debian Linux**:
+     ```bash
+     sudo apt update && sudo apt install -y nodejs npm
+     ```
+2. **설치 확인** (설치 후 터미널을 새로 열어 실행)
+   ```bash
+   node -v
+   npm -v
+   ```
+   버전 번호(예: `v22.x.x`, `10.x.x`)가 출력되면 준비 완료입니다.
+
+> **Windows PowerShell 참고**: `npm` 실행 시 스크립트 실행 정책 오류(`이 시스템에서 스크립트를 실행할 수 없으므로...`)가 발생하면 PowerShell에서 아래 명령어를 1회 실행하거나, 명령 프롬프트(CMD)에서 실행하세요.
+> ```powershell
+> Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+> ```
+
+### 1) 저장소 복제 및 의존성 설치
 ```bash
+git clone https://github.com/hucke/dividend-compass.git
+cd dividend-compass
 npm install
 ```
 

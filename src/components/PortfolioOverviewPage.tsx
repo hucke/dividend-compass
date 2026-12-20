@@ -21,6 +21,7 @@ import {
   Tooltip
 } from 'recharts';
 import { PortfolioOverviewResult } from '../types';
+import { AfterTaxToggle } from './AfterTaxToggle';
 import { formatMoney, formatCompactAxis } from '../utils/format';
 import {
   getAccountTypeLabel,
@@ -286,28 +287,7 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
 
           <div className="flex items-center gap-2">
             {/* 세전/세후 토글 */}
-            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl text-xs font-semibold">
-              <button
-                onClick={() => setAfterTax(false)}
-                className={`px-3 py-1.5 rounded-lg transition-all ${
-                  !afterTax
-                    ? 'bg-white text-slate-900 shadow-sm font-bold'
-                    : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                세전 기준
-              </button>
-              <button
-                onClick={() => setAfterTax(true)}
-                className={`px-3 py-1.5 rounded-lg transition-all ${
-                  afterTax
-                    ? 'bg-amber-500 text-white shadow-sm font-bold'
-                    : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                세후 실수령액 (국내 -15.4% / 미국 -15%)
-              </button>
-            </div>
+            <AfterTaxToggle afterTax={afterTax} onChange={setAfterTax} scope="ALL" />
 
             <button
               onClick={fetchOverview}

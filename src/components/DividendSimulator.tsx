@@ -44,6 +44,7 @@ import { PortfolioHistory } from './PortfolioHistory';
 import { PortfolioDartAlerts } from './PortfolioDartAlerts';
 import { RealizedGainsPanel } from './RealizedGainsPanel';
 import { ActualDividendsPanel } from './ActualDividendsPanel';
+import { AfterTaxToggle } from './AfterTaxToggle';
 import { NhPlugSyncModal } from './NhPlugSyncModal';
 import { KiwoomSyncModal } from './KiwoomSyncModal';
 import { KbSecSyncModal } from './KbSecSyncModal';
@@ -885,33 +886,11 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                 </div>
 
                 {/* 세전 / 세후 실수령액 토글 */}
-                <div className="flex items-center gap-2 bg-slate-100 p-1 rounded-xl text-xs font-semibold">
-                  <button
-                    onClick={() => setAfterTax(false)}
-                    className={`px-3 py-1.5 rounded-lg transition-all ${
-                      !afterTax
-                        ? 'bg-white text-slate-900 shadow-sm font-bold'
-                        : 'text-slate-500 hover:text-slate-800'
-                    }`}
-                  >
-                    세전 기준
-                  </button>
-                  <button
-                    onClick={() => setAfterTax(true)}
-                    className={`px-3 py-1.5 rounded-lg transition-all ${
-                      afterTax
-                        ? 'bg-amber-500 text-white shadow-sm font-bold'
-                        : 'text-slate-500 hover:text-slate-800'
-                    }`}
-                    title={
-                      activeMarket === 'US'
-                        ? '미국 배당소득세 15.0% 차감 후 실수령액'
-                        : '국내 배당소득세 15.4% 차감 후 실수령액'
-                    }
-                  >
-                    세후 실수령액 ({activeMarket === 'US' ? '-15%' : '-15.4%'})
-                  </button>
-                </div>
+                <AfterTaxToggle
+                  afterTax={afterTax}
+                  onChange={setAfterTax}
+                  scope={activeMarket === 'US' ? 'US' : 'KR'}
+                />
               </div>
 
               {/* 자금목적별 계좌 탭 목록 (자금목적마다 별도 줄로 표시) */}

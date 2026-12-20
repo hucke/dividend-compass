@@ -13,6 +13,7 @@ import {
   Clock,
 } from 'lucide-react';
 import { CalendarEventItem, PortfolioCalendarResponse } from '../types';
+import { AfterTaxToggle } from './AfterTaxToggle';
 import { formatMoney } from '../utils/format';
 
 interface DividendCalendarViewProps {
@@ -233,28 +234,7 @@ export const DividendCalendarView: React.FC<DividendCalendarViewProps> = ({
 
           <div className="flex flex-wrap items-center gap-2">
             {/* 세전 / 세후 토글 */}
-            <div className="inline-flex rounded-lg bg-slate-100 p-1">
-              <button
-                onClick={() => setAfterTax(false)}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
-                  !afterTax
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                세전
-              </button>
-              <button
-                onClick={() => setAfterTax(true)}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
-                  afterTax
-                    ? 'bg-emerald-600 text-white shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                세후 (15.4%/15%)
-              </button>
-            </div>
+            <AfterTaxToggle afterTax={afterTax} onChange={setAfterTax} scope="ALL" />
 
             <button
               onClick={fetchCalendar}

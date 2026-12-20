@@ -321,7 +321,8 @@ html.dark .border-red-200 {
 }
 html.dark .border-violet-200,
 html.dark .border-purple-100,
-html.dark .border-purple-200 {
+html.dark .border-purple-200,
+html.dark .border-purple-300 {
   border-color: rgba(192, 132, 252, 0.35) !important;
 }
 html.dark .border-sky-200 {

@@ -1,4 +1,5 @@
 import { GoogleGenAI, Type } from '@google/genai';
+import axios from 'axios';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -32,6 +33,58 @@ export function getGeminiApiKey() {
     console.warn('Gemini config read error:', e.message);
   }
   return '';
+}
+
+export function getGeminiApiKeySource() {
+  if (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()) {
+    return 'env';
+  }
+  try {
+    if (fs.existsSync(CONFIG_FILE)) {
+      const cfg = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf-8'));
+      if (cfg.geminiApiKey && cfg.geminiApiKey.trim()) {
+        return 'config';
+      }
+    }
+  } catch {}
+  return 'none';
+}
+
+export function deleteGeminiApiKey() {
+  if (fs.existsSync(CONFIG_FILE)) {
+    try {
+      const cfg = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf-8'));
+      delete cfg.geminiApiKey;
+      cfg.updatedAt = new Date().toISOString();
+      fs.writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2), 'utf-8');
+    } catch (e) {
+      console.warn('Gemini config delete error:', e.message);
+    }
+  }
+  return true;
+}
+
+export async function testGeminiConnection() {
+  const apiKey = getGeminiApiKey();
+  if (!apiKey) {
+    throw new Error('Gemini API 키가 등록되어 있지 않습니다.');
+  }
+  const startedAt = Date.now();
+  try {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}&pageSize=1`;
+    const res = await axios.get(url, { timeout: 10000 });
+    const latencyMs = Date.now() - startedAt;
+    const count = Array.isArray(res.data?.models) ? res.data.models.length : 0;
+    return {
+      ok: true,
+      message: `Google Gemini API 연결 성공${count > 0 ? ' (모델 목록 응답 정상)' : ''}`,
+      latencyMs,
+      testedAt: new Date().toISOString()
+    };
+  } catch (err) {
+    const apiMsg = err?.response?.data?.error?.message || err.message || '연결 실패';
+    throw new Error(`Gemini API 인증 실패: ${apiMsg}`);
+  }
 }
 
 export function saveGeminiApiKey(apiKey) {

@@ -53,6 +53,60 @@ export function getDartApiKey() {
   return '';
 }
 
+export function getDartApiKeySource() {
+  if (process.env.DART_API_KEY && process.env.DART_API_KEY.trim()) {
+    return 'env';
+  }
+  try {
+    if (fs.existsSync(CONFIG_FILE)) {
+      const cfg = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf-8'));
+      if (cfg.dartApiKey && cfg.dartApiKey.trim()) {
+        return 'config';
+      }
+    }
+  } catch {}
+  return 'none';
+}
+
+export function deleteDartApiKey() {
+  if (fs.existsSync(CONFIG_FILE)) {
+    try {
+      const cfg = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf-8'));
+      delete cfg.dartApiKey;
+      cfg.updatedAt = new Date().toISOString();
+      fs.writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2), 'utf-8');
+    } catch (e) {
+      console.warn('DART config delete error:', e.message);
+    }
+  }
+  dartCache.clear();
+  return true;
+}
+
+export async function testDartConnection() {
+  const apiKey = getDartApiKey();
+  if (!apiKey) {
+    throw new Error('OpenDART API 키가 등록되어 있지 않습니다.');
+  }
+  const startedAt = Date.now();
+  // 삼성전자(고유번호 00126380) 기업개황 가벼운 조회로 인증키 유효성 검증
+  const url = `https://opendart.fss.or.kr/api/company.json?crtfc_key=${encodeURIComponent(apiKey)}&corp_code=00126380`;
+  const res = await axios.get(url, { timeout: 10000 });
+  const latencyMs = Date.now() - startedAt;
+  const status = String(res.data?.status || '');
+  if (status !== '000') {
+    throw new Error(
+      `OpenDART 인증 실패 (${status || 'ERR'}): ${res.data?.message || '키를 확인하세요.'}`
+    );
+  }
+  return {
+    ok: true,
+    message: `OpenDART 연결 성공 (${res.data?.corp_name || '공시 조회 정상'})`,
+    latencyMs,
+    testedAt: new Date().toISOString()
+  };
+}
+
 export function saveDartApiKey(apiKey) {
   const cleaned = (apiKey || '').trim();
   if (!fs.existsSync(DATA_DIR)) {

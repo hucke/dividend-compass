@@ -12,13 +12,19 @@ import {
 } from './scraper.js';
 import {
   getDartApiKey,
+  getDartApiKeySource,
   saveDartApiKey,
+  deleteDartApiKey,
+  testDartConnection,
   getDartStockDividendInfo,
   getPortfolioDartAlerts
 } from './dart.js';
 import {
   getGeminiApiKey,
+  getGeminiApiKeySource,
   saveGeminiApiKey,
+  deleteGeminiApiKey,
+  testGeminiConnection,
   chatWithPortfolioGemini
 } from './gemini.js';
 import {
@@ -1200,6 +1206,7 @@ app.get('/api/dart/status', (req, res) => {
   const key = getDartApiKey();
   res.json({
     configured: Boolean(key),
+    source: getDartApiKeySource(),
     maskedKey: key ? `${key.slice(0, 4)}...${key.slice(-4)}` : ''
   });
 });
@@ -1210,7 +1217,27 @@ app.post('/api/dart/key', (req, res) => {
     return res.status(400).json({ error: '유효한 OpenDART 인증키(40자리)를 입력하세요.' });
   }
   saveDartApiKey(apiKey);
-  res.json({ status: 'ok', configured: true });
+  res.json({ status: 'ok', configured: true, source: getDartApiKeySource() });
+});
+
+app.delete('/api/dart/key', (req, res) => {
+  deleteDartApiKey();
+  const key = getDartApiKey();
+  res.json({
+    status: 'ok',
+    configured: Boolean(key),
+    source: getDartApiKeySource(),
+    maskedKey: key ? `${key.slice(0, 4)}...${key.slice(-4)}` : ''
+  });
+});
+
+app.post('/api/dart/test', async (req, res) => {
+  try {
+    const result = await testDartConnection();
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message || 'OpenDART 연결 테스트 실패' });
+  }
 });
 
 app.get('/api/stocks/:code/dart', async (req, res) => {
@@ -1245,6 +1272,7 @@ app.get('/api/ai/status', (req, res) => {
   const key = getGeminiApiKey();
   res.json({
     configured: Boolean(key),
+    source: getGeminiApiKeySource(),
     maskedKey: key ? `${key.slice(0, 6)}...${key.slice(-4)}` : ''
   });
 });
@@ -1255,7 +1283,27 @@ app.post('/api/ai/key', (req, res) => {
     return res.status(400).json({ error: '유효한 Gemini API 인증키를 입력하세요.' });
   }
   saveGeminiApiKey(apiKey);
-  res.json({ status: 'ok', configured: true });
+  res.json({ status: 'ok', configured: true, source: getGeminiApiKeySource() });
+});
+
+app.delete('/api/ai/key', (req, res) => {
+  deleteGeminiApiKey();
+  const key = getGeminiApiKey();
+  res.json({
+    status: 'ok',
+    configured: Boolean(key),
+    source: getGeminiApiKeySource(),
+    maskedKey: key ? `${key.slice(0, 6)}...${key.slice(-4)}` : ''
+  });
+});
+
+app.post('/api/ai/test', async (req, res) => {
+  try {
+    const result = await testGeminiConnection();
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message || 'Gemini API 연결 테스트 실패' });
+  }
 });
 
 app.post('/api/ai/chat', async (req, res) => {

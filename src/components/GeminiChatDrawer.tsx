@@ -20,6 +20,7 @@ interface GeminiChatDrawerProps {
   afterTax: boolean;
   activeTab: string;
   selectedGroupId?: string | null;
+  onOpenApiManage?: () => void;
 }
 
 const QUICK_PROMPTS = [
@@ -127,7 +128,8 @@ const TOOL_LABELS: Record<string, string> = {
 export const GeminiChatDrawer: React.FC<GeminiChatDrawerProps> = ({
   afterTax,
   activeTab,
-  selectedGroupId
+  selectedGroupId,
+  onOpenApiManage
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [configured, setConfigured] = useState(true);
@@ -149,6 +151,8 @@ export const GeminiChatDrawer: React.FC<GeminiChatDrawerProps> = ({
       } catch {}
     };
     checkStatus();
+    window.addEventListener('api-keys-updated', checkStatus);
+    return () => window.removeEventListener('api-keys-updated', checkStatus);
   }, []);
 
   useEffect(() => {
@@ -169,6 +173,7 @@ export const GeminiChatDrawer: React.FC<GeminiChatDrawerProps> = ({
         setConfigured(true);
         setShowKeyForm(false);
         setApiKeyInput('');
+        window.dispatchEvent(new Event('api-keys-updated'));
       } else {
         const err = await res.json();
         alert(err.error || '인증키 저장 실패');
@@ -332,9 +337,23 @@ export const GeminiChatDrawer: React.FC<GeminiChatDrawerProps> = ({
             onSubmit={handleSaveKey}
             className="p-4 bg-amber-50 border-b border-amber-200 space-y-2 flex-shrink-0"
           >
-            <div className="text-xs font-bold text-amber-900 flex items-center gap-1.5">
-              <KeyRound className="w-3.5 h-3.5" />
-              Google Gemini API 인증키 설정
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-bold text-amber-900 flex items-center gap-1.5">
+                <KeyRound className="w-3.5 h-3.5" />
+                Google Gemini API 인증키 설정
+              </div>
+              {onOpenApiManage && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsOpen(false);
+                    onOpenApiManage();
+                  }}
+                  className="text-[11px] font-semibold text-indigo-700 hover:underline"
+                >
+                  API 관리에서 설정 →
+                </button>
+              )}
             </div>
             <div className="flex gap-2">
               <input

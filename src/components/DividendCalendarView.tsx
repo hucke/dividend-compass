@@ -19,6 +19,7 @@ interface DividendCalendarViewProps {
   afterTax: boolean;
   setAfterTax: (val: boolean) => void;
   onSelectStock: (code: string) => void;
+  onOpenApiManage?: () => void;
 }
 
 type EventFilter = 'ALL' | 'PAY' | 'RECORD';
@@ -29,6 +30,7 @@ export const DividendCalendarView: React.FC<DividendCalendarViewProps> = ({
   afterTax,
   setAfterTax,
   onSelectStock,
+  onOpenApiManage,
 }) => {
   const now = new Date();
   const [year, setYear] = useState<number>(now.getFullYear());
@@ -283,22 +285,33 @@ export const DividendCalendarView: React.FC<DividendCalendarViewProps> = ({
               </div>
             </div>
 
-            <form onSubmit={handleSaveDartKey} className="flex items-center gap-2 shrink-0">
-              <input
-                type="password"
-                value={dartKeyInput}
-                onChange={(e) => setDartKeyInput(e.target.value)}
-                placeholder="OpenDART API Key 입력"
-                className="px-3 py-2 text-xs bg-white border border-amber-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500 w-56"
-              />
-              <button
-                type="submit"
-                disabled={savingKey || !dartKeyInput.trim()}
-                className="px-4 py-2 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg disabled:opacity-50"
-              >
-                {savingKey ? '저장 중...' : '키 저장'}
-              </button>
-            </form>
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              <form onSubmit={handleSaveDartKey} className="flex items-center gap-2">
+                <input
+                  type="password"
+                  value={dartKeyInput}
+                  onChange={(e) => setDartKeyInput(e.target.value)}
+                  placeholder="OpenDART API Key 입력"
+                  className="px-3 py-2 text-xs bg-white border border-amber-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500 w-56"
+                />
+                <button
+                  type="submit"
+                  disabled={savingKey || !dartKeyInput.trim()}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg disabled:opacity-50"
+                >
+                  {savingKey ? '저장 중...' : '키 저장'}
+                </button>
+              </form>
+              {onOpenApiManage && (
+                <button
+                  type="button"
+                  onClick={onOpenApiManage}
+                  className="px-3 py-2 text-xs font-semibold text-amber-900 bg-white border border-amber-300 hover:bg-amber-100 rounded-lg transition-colors"
+                >
+                  API 관리 →
+                </button>
+              )}
+            </div>
           </div>
           {keyMessage && (
             <p className="text-xs font-medium text-amber-900 mt-2">{keyMessage}</p>

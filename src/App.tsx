@@ -61,7 +61,7 @@ const TAB_TITLES: Record<AppTab, string> = {
   calendar: '배당 캘린더',
   detail: '종목 조회',
   ranking: '고배당주 랭킹',
-  api: '증권사 OpenAPI 관리',
+  api: 'API 키 통합 관리',
 };
 
 interface UrlState {
@@ -329,6 +329,7 @@ export const App: React.FC = () => {
               afterTax={afterTax}
               setAfterTax={setAfterTax}
               onSelectStock={handleSelectStock}
+              onOpenApiManage={() => navigateTab('api')}
             />
           )}
 
@@ -428,6 +429,7 @@ export const App: React.FC = () => {
           afterTax={afterTax}
           activeTab={activeTab}
           selectedGroupId={selectedGroupId}
+          onOpenApiManage={() => navigateTab('api')}
         />
       </Suspense>
     </div>

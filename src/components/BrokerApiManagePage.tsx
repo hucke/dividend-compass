@@ -12,6 +12,9 @@ import {
   Info,
   Link2,
   Globe,
+  FileText,
+  Sparkles,
+  ExternalLink,
 } from 'lucide-react';
 import { PortfolioGroup } from '../types';
 
@@ -44,6 +47,12 @@ interface NhAccount {
   env: string;
   desc: string;
   usable: boolean;
+}
+
+interface ExternalServiceStatus {
+  configured: boolean;
+  maskedKey: string;
+  source: 'env' | 'config' | 'none';
 }
 
 interface TestResult {
@@ -102,6 +111,21 @@ export const BrokerApiManagePage: React.FC = () => {
   const [kbProfiles, setKbProfiles] = useState<ApiProfile[]>([]);
   const [customBrokers, setCustomBrokers] = useState<CustomBrokerApi[]>([]);
 
+  // 외부 서비스 API 상태 (OpenDART / Google Gemini AI)
+  const [dartStatus, setDartStatus] = useState<ExternalServiceStatus>({
+    configured: false,
+    maskedKey: '',
+    source: 'none',
+  });
+  const [geminiStatus, setGeminiStatus] = useState<ExternalServiceStatus>({
+    configured: false,
+    maskedKey: '',
+    source: 'none',
+  });
+  const [editingService, setEditingService] = useState<'dart' | 'gemini' | null>(null);
+  const [serviceKeyInput, setServiceKeyInput] = useState('');
+  const [savingServiceKey, setSavingServiceKey] = useState(false);
+
   // 통합 키 추가 / 수정 폼 상태
   const [formOpen, setFormOpen] = useState(false);
   const [formMode, setFormMode] = useState<'add' | 'edit'>('add');
@@ -128,24 +152,38 @@ export const BrokerApiManagePage: React.FC = () => {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [kwRes, nhRes, kbRes, customRes, grpRes] = await Promise.all([
+      const [kwRes, nhRes, kbRes, customRes, grpRes, dartRes, aiRes] = await Promise.all([
         fetch('/api/kiwoom/status'),
         fetch('/api/nhplug/status'),
         fetch('/api/kbsec/status'),
         fetch('/api/brokers/custom'),
         fetch('/api/portfolio/groups'),
+        fetch('/api/dart/status'),
+        fetch('/api/ai/status'),
       ]);
       const kwJson = await kwRes.json();
       const nhJson = await nhRes.json();
       const kbJson = kbRes.ok ? await kbRes.json() : { profiles: [] };
       const customJson = customRes.ok ? await customRes.json() : { brokers: [] };
       const grpJson = await grpRes.json();
+      const dartJson = dartRes.ok ? await dartRes.json() : { configured: false, maskedKey: '', source: 'none' };
+      const aiJson = aiRes.ok ? await aiRes.json() : { configured: false, maskedKey: '', source: 'none' };
 
       setKiwoomProfiles(Array.isArray(kwJson.profiles) ? kwJson.profiles : []);
       setNhProfiles(Array.isArray(nhJson.profiles) ? nhJson.profiles : []);
       setKbProfiles(Array.isArray(kbJson.profiles) ? kbJson.profiles : []);
       setCustomBrokers(Array.isArray(customJson.brokers) ? customJson.brokers : []);
       setGroups(Array.isArray(grpJson.groups) ? grpJson.groups : []);
+      setDartStatus({
+        configured: Boolean(dartJson.configured),
+        maskedKey: dartJson.maskedKey || '',
+        source: dartJson.source || (dartJson.configured ? 'config' : 'none'),
+      });
+      setGeminiStatus({
+        configured: Boolean(aiJson.configured),
+        maskedKey: aiJson.maskedKey || '',
+        source: aiJson.source || (aiJson.configured ? 'config' : 'none'),
+      });
     } catch (err: any) {
       setErrorMsg(err.message || 'API 연동 상태를 불러오지 못했습니다.');
     } finally {
@@ -464,6 +502,95 @@ export const BrokerApiManagePage: React.FC = () => {
     }
   };
 
+  const handleSaveServiceKey = async (service: 'dart' | 'gemini', e: React.FormEvent) => {
+    e.preventDefault();
+    if (!serviceKeyInput.trim()) return;
+    setSavingServiceKey(true);
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      const endpoint = service === 'dart' ? '/api/dart/key' : '/api/ai/key';
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apiKey: serviceKeyInput.trim() }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'API 키 저장 실패');
+      setEditingService(null);
+      setServiceKeyInput('');
+      setNotice(
+        service === 'dart'
+          ? 'OpenDART API 인증키가 저장되었습니다.'
+          : 'Google Gemini API 인증키가 저장되었습니다.'
+      );
+      setTestResults((prev) => {
+        const next = { ...prev };
+        delete next[`service:${service}`];
+        return next;
+      });
+      await loadAllStatus();
+      window.dispatchEvent(new Event('api-keys-updated'));
+    } catch (err: any) {
+      setErrorMsg(err.message || 'API 키 저장 중 오류가 발생했습니다.');
+    } finally {
+      setSavingServiceKey(false);
+    }
+  };
+
+  const handleDeleteServiceKey = async (service: 'dart' | 'gemini') => {
+    const label = service === 'dart' ? 'OpenDART' : 'Google Gemini AI';
+    if (!window.confirm(`${label} API 키를 삭제하시겠습니까?`)) return;
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      const endpoint = service === 'dart' ? '/api/dart/key' : '/api/ai/key';
+      const res = await fetch(endpoint, { method: 'DELETE' });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || '삭제 실패');
+      setNotice(`${label} API 키가 삭제되었습니다.`);
+      setTestResults((prev) => {
+        const next = { ...prev };
+        delete next[`service:${service}`];
+        return next;
+      });
+      await loadAllStatus();
+      window.dispatchEvent(new Event('api-keys-updated'));
+    } catch (err: any) {
+      setErrorMsg(err.message || 'API 키 삭제 중 오류가 발생했습니다.');
+    }
+  };
+
+  const handleTestService = async (service: 'dart' | 'gemini') => {
+    const key = `service:${service}`;
+    setTestResults((prev) => ({ ...prev, [key]: { status: 'testing' } }));
+    try {
+      const endpoint = service === 'dart' ? '/api/dart/test' : '/api/ai/test';
+      const res = await fetch(endpoint, { method: 'POST' });
+      const json = await res.json();
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || '연결 테스트 실패');
+      }
+      setTestResults((prev) => ({
+        ...prev,
+        [key]: {
+          status: 'ok',
+          message: json.message,
+          latencyMs: json.latencyMs,
+          testedAt: json.testedAt,
+        },
+      }));
+    } catch (err: any) {
+      setTestResults((prev) => ({
+        ...prev,
+        [key]: {
+          status: 'error',
+          message: err.message || '연결 테스트 실패',
+        },
+      }));
+    }
+  };
+
   const handleTestAll = async () => {
     setTestingAll(true);
     setNotice(null);
@@ -481,13 +608,24 @@ export const BrokerApiManagePage: React.FC = () => {
       for (const b of customBrokers) {
         await handleTestCustomBroker(b.id);
       }
+      if (dartStatus.configured) {
+        await handleTestService('dart');
+      }
+      if (geminiStatus.configured) {
+        await handleTestService('gemini');
+      }
     } finally {
       setTestingAll(false);
     }
   };
 
   const totalConfiguredKeys =
-    kiwoomProfiles.length + nhProfiles.length + kbProfiles.length + customBrokers.length;
+    kiwoomProfiles.length +
+    nhProfiles.length +
+    kbProfiles.length +
+    customBrokers.length +
+    (dartStatus.configured ? 1 : 0) +
+    (geminiStatus.configured ? 1 : 0);
 
   return (
     <div className="space-y-6">
@@ -497,13 +635,13 @@ export const BrokerApiManagePage: React.FC = () => {
           <div>
             <div className="flex items-center gap-2.5 flex-wrap">
               <KeyRound className="w-6 h-6 text-indigo-600" />
-              <h1 className="text-xl font-bold text-slate-900">증권사 OpenAPI 관리</h1>
+              <h1 className="text-xl font-bold text-slate-900">API 키 통합 관리</h1>
               <span className="text-xs px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200 font-bold">
-                🔒 조회 전용 (주문·매매 차단)
+                🔒 증권사 조회 전용 (주문·매매 차단)
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-1">
-              키움증권·나무증권·KB증권 및 신규 증권사의 OpenAPI 키를 추가·수정·삭제하고 실시간 연결 상태를 테스트합니다.
+              증권사 OpenAPI(키움·나무·KB·신규 증권사)와 외부 데이터·AI 서비스(OpenDART · Google Gemini) 인증키를 한곳에서 등록·수정·삭제·연결 테스트합니다.
             </p>
           </div>
 
@@ -735,8 +873,8 @@ export const BrokerApiManagePage: React.FC = () => {
           </div>
         )}
 
-        {/* 요약 카드 4종 (키움 / 나무 / KB증권 / 신규·기타) */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-2 border-t border-slate-100">
+        {/* 요약 카드 5종 (키움 / 나무 / KB증권 / 신규·기타 / 외부 서비스 OpenDART·Gemini) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5 pt-2 border-t border-slate-100">
           <div className="bg-slate-50 rounded-xl p-4 border border-slate-200/80">
             <div className="flex items-center justify-between text-xs text-slate-500 font-medium mb-1">
               <span>키움증권 REST API</span>
@@ -811,6 +949,27 @@ export const BrokerApiManagePage: React.FC = () => {
               {customBrokers.length}개 키
             </div>
             <div className="text-[11px] text-slate-500 mt-1">한투·미래에셋·신한·직접입력</div>
+          </div>
+
+          <div className="bg-slate-50 rounded-xl p-4 border border-slate-200/80">
+            <div className="flex items-center justify-between text-xs text-slate-500 font-medium mb-1">
+              <span>공시 · AI 서비스</span>
+              <span
+                className={`text-[11px] px-2 py-0.5 rounded-full font-bold border ${
+                  dartStatus.configured || geminiStatus.configured
+                    ? 'bg-purple-50 text-purple-700 border-purple-200'
+                    : 'bg-slate-100 text-slate-500 border-slate-200'
+                }`}
+              >
+                {(dartStatus.configured ? 1 : 0) + (geminiStatus.configured ? 1 : 0)}/2 연동
+              </span>
+            </div>
+            <div className="text-xl font-extrabold text-slate-900">
+              {(dartStatus.configured ? 1 : 0) + (geminiStatus.configured ? 1 : 0)}개 키
+            </div>
+            <div className="text-[11px] text-slate-500 mt-1">
+              DART {dartStatus.configured ? '✓' : '미등록'} · Gemini {geminiStatus.configured ? '✓' : '미등록'}
+            </div>
           </div>
         </div>
       </div>
@@ -1393,6 +1552,355 @@ export const BrokerApiManagePage: React.FC = () => {
             })}
           </div>
         )}
+      </div>
+
+      {/* 5-1. 외부 데이터 · AI 서비스 API (OpenDART · Google Gemini AI) */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center shrink-0">
+              <Sparkles className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                외부 데이터 · AI 서비스 API (OpenDART · Gemini AI)
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                국내 배당 공시(OpenDART)와 AI 포트폴리오 어시스턴트(Google Gemini)에 사용되는 API 인증키를 관리합니다.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* OpenDART 카드 */}
+          {(() => {
+            const test = testResults['service:dart'] || { status: 'idle' };
+            const isEditing = editingService === 'dart';
+            return (
+              <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 space-y-3 flex flex-col justify-between">
+                <div className="space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-9 h-9 rounded-lg bg-emerald-50 text-emerald-600 border border-emerald-200 flex items-center justify-center shrink-0">
+                        <FileText className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-sm text-slate-900">OpenDART 전자공시</span>
+                          <span
+                            className={`text-[10px] px-2 py-0.5 rounded-full font-bold border ${
+                              dartStatus.configured
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : 'bg-slate-100 text-slate-500 border-slate-200'
+                            }`}
+                          >
+                            {dartStatus.configured ? '연동됨' : '미연동'}
+                          </span>
+                          {dartStatus.source === 'env' && (
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 font-semibold">
+                              .env 환경변수
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          국내 개별주 배당금 결정 공시 · 배당 캘린더 · 보유종목 공시 알림
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {dartStatus.configured ? (
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white border border-slate-200 text-xs">
+                      <span className="text-slate-500">등록된 키</span>
+                      <span className="font-mono font-semibold text-slate-700">
+                        {dartStatus.maskedKey}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="px-3 py-2 rounded-lg bg-amber-50/70 border border-amber-200 text-[11px] text-amber-800 flex items-center justify-between gap-2">
+                      <span>인증키 미등록 시 국내 개별주 DART 공시 일정이 제한됩니다.</span>
+                      <a
+                        href="https://opendart.fss.or.kr"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-0.5 font-bold text-amber-700 hover:underline shrink-0"
+                      >
+                        발급 안내
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
+                  )}
+
+                  {isEditing && (
+                    <form
+                      onSubmit={(e) => handleSaveServiceKey('dart', e)}
+                      className="p-3 rounded-lg bg-white border border-emerald-300 space-y-2"
+                    >
+                      <input
+                        type="password"
+                        value={serviceKeyInput}
+                        onChange={(e) => setServiceKeyInput(e.target.value)}
+                        placeholder="OpenDART API 인증키(40자리) 입력"
+                        className="w-full px-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        autoFocus
+                      />
+                      <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingService(null);
+                            setServiceKeyInput('');
+                          }}
+                          className="px-2.5 py-1 text-xs font-semibold text-slate-600 hover:text-slate-900"
+                        >
+                          취소
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={savingServiceKey || serviceKeyInput.trim().length < 10}
+                          className="px-3 py-1 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50"
+                        >
+                          {savingServiceKey ? '저장 중...' : '저장'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {test.status === 'ok' && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">
+                      <div className="flex items-center gap-1.5 font-semibold">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>{test.message}</span>
+                      </div>
+                      {test.latencyMs !== undefined && (
+                        <span className="text-[11px] font-mono text-emerald-700">
+                          {test.latencyMs}ms
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {test.status === 'error' && (
+                    <div className="flex items-start gap-1.5 px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+                      <XCircle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
+                      <span>{test.message}</span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1 border-t border-slate-200/70">
+                  {dartStatus.configured && (
+                    <button
+                      type="button"
+                      onClick={() => handleTestService('dart')}
+                      disabled={test.status === 'testing'}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg bg-slate-900 hover:bg-slate-800 text-white disabled:opacity-50"
+                    >
+                      <PlugZap className="w-3.5 h-3.5" />
+                      {test.status === 'testing' ? '테스트 중...' : '연결 테스트'}
+                    </button>
+                  )}
+                  {dartStatus.source !== 'env' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingService(isEditing ? null : 'dart');
+                        setServiceKeyInput('');
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-white border border-slate-300 text-slate-700 hover:bg-slate-100"
+                    >
+                      {dartStatus.configured ? (
+                        <>
+                          <Pencil className="w-3.5 h-3.5" />
+                          키 변경
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="w-3.5 h-3.5" />
+                          키 등록
+                        </>
+                      )}
+                    </button>
+                  )}
+                  {dartStatus.configured && dartStatus.source !== 'env' && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteServiceKey('dart')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-white border border-red-200 text-red-600 hover:bg-red-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      삭제
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Google Gemini AI 카드 */}
+          {(() => {
+            const test = testResults['service:gemini'] || { status: 'idle' };
+            const isEditing = editingService === 'gemini';
+            return (
+              <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 space-y-3 flex flex-col justify-between">
+                <div className="space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-9 h-9 rounded-lg bg-purple-50 text-purple-600 border border-purple-200 flex items-center justify-center shrink-0">
+                        <Sparkles className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-sm text-slate-900">Google Gemini AI</span>
+                          <span
+                            className={`text-[10px] px-2 py-0.5 rounded-full font-bold border ${
+                              geminiStatus.configured
+                                ? 'bg-purple-50 text-purple-700 border-purple-200'
+                                : 'bg-slate-100 text-slate-500 border-slate-200'
+                            }`}
+                          >
+                            {geminiStatus.configured ? '연동됨' : '미연동'}
+                          </span>
+                          {geminiStatus.source === 'env' && (
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 font-semibold">
+                              .env 환경변수
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          우측 하단 Gemini AI 배당 포트폴리오 어시스턴트 실시간 분석·상담
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {geminiStatus.configured ? (
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white border border-slate-200 text-xs">
+                      <span className="text-slate-500">등록된 키</span>
+                      <span className="font-mono font-semibold text-slate-700">
+                        {geminiStatus.maskedKey}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="px-3 py-2 rounded-lg bg-indigo-50/70 border border-indigo-200 text-[11px] text-indigo-800 flex items-center justify-between gap-2">
+                      <span>Gemini API 키를 등록하면 AI 포트폴리오 분석 채팅을 이용할 수 있습니다.</span>
+                      <a
+                        href="https://aistudio.google.com/apikey"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-0.5 font-bold text-indigo-700 hover:underline shrink-0"
+                      >
+                        키 발급
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
+                  )}
+
+                  {isEditing && (
+                    <form
+                      onSubmit={(e) => handleSaveServiceKey('gemini', e)}
+                      className="p-3 rounded-lg bg-white border border-purple-300 space-y-2"
+                    >
+                      <input
+                        type="password"
+                        value={serviceKeyInput}
+                        onChange={(e) => setServiceKeyInput(e.target.value)}
+                        placeholder="Google Gemini API Key 입력 (AIza...)"
+                        className="w-full px-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        autoFocus
+                      />
+                      <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingService(null);
+                            setServiceKeyInput('');
+                          }}
+                          className="px-2.5 py-1 text-xs font-semibold text-slate-600 hover:text-slate-900"
+                        >
+                          취소
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={savingServiceKey || serviceKeyInput.trim().length < 10}
+                          className="px-3 py-1 text-xs font-bold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50"
+                        >
+                          {savingServiceKey ? '저장 중...' : '저장'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {test.status === 'ok' && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">
+                      <div className="flex items-center gap-1.5 font-semibold">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>{test.message}</span>
+                      </div>
+                      {test.latencyMs !== undefined && (
+                        <span className="text-[11px] font-mono text-emerald-700">
+                          {test.latencyMs}ms
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {test.status === 'error' && (
+                    <div className="flex items-start gap-1.5 px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+                      <XCircle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
+                      <span>{test.message}</span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1 border-t border-slate-200/70">
+                  {geminiStatus.configured && (
+                    <button
+                      type="button"
+                      onClick={() => handleTestService('gemini')}
+                      disabled={test.status === 'testing'}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg bg-slate-900 hover:bg-slate-800 text-white disabled:opacity-50"
+                    >
+                      <PlugZap className="w-3.5 h-3.5" />
+                      {test.status === 'testing' ? '테스트 중...' : '연결 테스트'}
+                    </button>
+                  )}
+                  {geminiStatus.source !== 'env' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingService(isEditing ? null : 'gemini');
+                        setServiceKeyInput('');
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-white border border-slate-300 text-slate-700 hover:bg-slate-100"
+                    >
+                      {geminiStatus.configured ? (
+                        <>
+                          <Pencil className="w-3.5 h-3.5" />
+                          키 변경
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="w-3.5 h-3.5" />
+                          키 등록
+                        </>
+                      )}
+                    </button>
+                  )}
+                  {geminiStatus.configured && geminiStatus.source !== 'env' && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteServiceKey('gemini')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-white border border-red-200 text-red-600 hover:bg-red-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      삭제
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+        </div>
       </div>
 
       {/* 6. 보안 및 저장 안내 */}

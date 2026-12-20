@@ -348,6 +348,7 @@ export const RealizedGainsPanel: React.FC<RealizedGainsPanelProps> = ({
     }
   };
 
+  const canSync = Boolean(accountKey);
   const filteredTrades = (data?.trades || []).filter(
     (t) => selectedMonth === 'ALL' || t.month === selectedMonth
   );
@@ -374,35 +375,52 @@ export const RealizedGainsPanel: React.FC<RealizedGainsPanelProps> = ({
               )}
             </div>
             <p className="text-xs text-slate-500 mt-1">
-              Open API 연동 계좌의 거래내역을 로컬 원장에 저장합니다. 증분 동기화 시 이전 동기화일 기준 3일 안전 버퍼 이후의 신규 체결만 가져와 중복 없이 병합합니다.
+              {canSync
+                ? 'Open API 연동 계좌의 거래내역을 로컬 원장에 저장합니다. 증분 동기화 시 이전 동기화일 기준 3일 안전 버퍼 이후의 신규 체결만 가져와 중복 없이 병합합니다.'
+                : "저장된 거래내역 원장을 기준으로 월별 실현수익을 통합 집계합니다. OpenAPI 거래내역 동기화는 [나의 포트폴리오] 각 계좌의 '거래내역 · 실현손익' 탭에서 진행할 수 있습니다."}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => handleSync('incremental')}
-              disabled={syncingMode !== null}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm disabled:opacity-50 transition-colors"
-              title="마지막 동기화 시점 이후 추가된 신규 거래내역만 조회하여 저장합니다"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${syncingMode === 'incremental' ? 'animate-spin' : ''}`}
-              />
-              {syncingMode === 'incremental' ? '신규 내역 동기화 중...' : '신규 내역만 동기화 (증분)'}
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSync('full')}
-              disabled={syncingMode !== null}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold disabled:opacity-50 transition-colors"
-              title="최근 연도부터 과거 연도까지 거래내역이 존재하는 모든 연도를 순차적으로 자동 조회합니다"
-            >
-              <RotateCcw
-                className={`w-3.5 h-3.5 ${syncingMode === 'full' ? 'animate-spin' : ''}`}
-              />
-              {syncingMode === 'full' ? '전체 재동기화 중...' : '전체 재동기화'}
-            </button>
+            {canSync ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleSync('incremental')}
+                  disabled={syncingMode !== null}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm disabled:opacity-50 transition-colors"
+                  title="마지막 동기화 시점 이후 추가된 신규 거래내역만 조회하여 저장합니다"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${syncingMode === 'incremental' ? 'animate-spin' : ''}`}
+                  />
+                  {syncingMode === 'incremental' ? '신규 내역 동기화 중...' : '신규 내역만 동기화 (증분)'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSync('full')}
+                  disabled={syncingMode !== null}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold disabled:opacity-50 transition-colors"
+                  title="최근 연도부터 과거 연도까지 거래내역이 존재하는 모든 연도를 순차적으로 자동 조회합니다"
+                >
+                  <RotateCcw
+                    className={`w-3.5 h-3.5 ${syncingMode === 'full' ? 'animate-spin' : ''}`}
+                  />
+                  {syncingMode === 'full' ? '전체 재동기화 중...' : '전체 재동기화'}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={fetchSummary}
+                disabled={loading}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold disabled:opacity-50 transition-colors"
+                title="저장된 거래내역 원장을 다시 불러옵니다"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                새로고침
+              </button>
+            )}
           </div>
         </div>
 
@@ -637,7 +655,16 @@ export const RealizedGainsPanel: React.FC<RealizedGainsPanelProps> = ({
               아직 저장된 거래내역 원장이 없습니다.
             </div>
             <p className="text-xs text-slate-500 max-w-md mx-auto">
-              우측 상단의 <strong>신규 내역만 동기화 (증분)</strong> 버튼을 누르면 연결된 키움 · KB · 나무증권 OpenAPI 계좌의 거래내역을 가져와 저장하고, 다음부터는 추가된 내역만 증분 조회합니다.
+              {canSync ? (
+                <>
+                  우측 상단의 <strong>신규 내역만 동기화 (증분)</strong> 버튼을 누르면 연결된 키움 · KB · 나무증권 OpenAPI 계좌의 거래내역을 가져와 저장하고, 다음부터는 추가된 내역만 증분 조회합니다.
+                </>
+              ) : (
+                <>
+                  <strong>[나의 포트폴리오]</strong>에서 각 OpenAPI 연동 계좌(키움 · KB · 나무증권)의{' '}
+                  <strong>거래내역 · 실현손익</strong> 탭을 열어 먼저 동기화하면 이곳에서 통합 실현수익을 확인할 수 있습니다.
+                </>
+              )}
             </p>
           </div>
         ) : (

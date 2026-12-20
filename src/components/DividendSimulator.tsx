@@ -178,11 +178,18 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
     quantity: number;
   } | null>(null);
 
-  // 증권사 OpenAPI 연동 모달 상태 및 원클릭 업데이트 상태
+  // 증권사 OpenAPI 연동 모달 상태 및 통합 최신화(잔고+거래+배당) 상태
   const [showNhSyncModal, setShowNhSyncModal] = useState(false);
   const [showKiwoomSyncModal, setShowKiwoomSyncModal] = useState(false);
   const [showKbSecSyncModal, setShowKbSecSyncModal] = useState(false);
   const [syncingGroupId, setSyncingGroupId] = useState<string | null>(null);
+  const [syncStepLabel, setSyncStepLabel] = useState<string>('');
+  const [syncVersion, setSyncVersion] = useState<number>(0);
+  const [syncResultBanner, setSyncResultBanner] = useState<{
+    groupId: string;
+    type: 'ok' | 'warn' | 'error';
+    text: string;
+  } | null>(null);
 
   const [activeSubTab, setActiveSubTabState] = useState<'calendar' | 'history' | 'realized' | 'actualDiv'>(() => {
     try {
@@ -639,109 +646,207 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
     updateActiveGroupItems(newItems);
   };
 
-  // OpenAPI 연동 계좌 원클릭 잔고 업데이트
+  // OpenAPI 연동 계좌 통합 최신화 (1/3 잔고 → 2/3 신규 거래내역 증분 → 3/3 신규 배당금 증분)
+  const runUnifiedAccountSync = async ({
+    group,
+    balanceEndpoint,
+    balanceBody,
+    accountKey,
+    brokerDisplay
+  }: {
+    group: PortfolioGroup;
+    balanceEndpoint: string;
+    balanceBody: Record<string, any>;
+    accountKey: string;
+    brokerDisplay: string;
+  }) => {
+    setSyncingGroupId(group.id);
+    setSyncResultBanner(null);
+    const currentYear = String(new Date().getFullYear());
+    const startDate = `${currentYear}0101`;
+
+    const summaryParts: string[] = [];
+    const errorParts: string[] = [];
+    let successSteps = 0;
+
+    try {
+      // 1/3 잔고·예수금 갱신
+      setSyncStepLabel('잔고 갱신 (1/3)...');
+      try {
+        const res = await fetch(balanceEndpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(balanceBody)
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || `${brokerDisplay} 잔고 조회 실패`);
+        }
+        setGroups(data.groups);
+        setActiveGroupId(data.activeGroupId);
+        onGroupChange?.(data.activeGroupId);
+        const updatedGrp = (data.groups || []).find((x: PortfolioGroup) => x.id === group.id);
+        const itemCnt = updatedGrp?.items?.length ?? 0;
+        summaryParts.push(`잔고 ${itemCnt}종목`);
+        successSteps += 1;
+      } catch (err: any) {
+        errorParts.push(`잔고: ${err.message || '실패'}`);
+      }
+
+      // 증권사 API 초당 호출 제한(Rate Limit) 완화를 위한 짧은 대기
+      await new Promise((r) => setTimeout(r, 350));
+
+      // 2/3 신규 거래내역 증분 동기화
+      setSyncStepLabel('거래내역 (2/3)...');
+      try {
+        const res = await fetch('/api/trades/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode: 'incremental',
+            accountKey,
+            startDate,
+            year: currentYear,
+            market: 'ALL',
+            ownerKey: 'ALL'
+          })
+        });
+        const json = await res.json();
+        if (!res.ok) {
+          throw new Error(json.error || '거래내역 동기화 실패');
+        }
+        const r0 = json.syncReport?.results?.[0];
+        if (r0 && !r0.ok) {
+          throw new Error(r0.error || '거래내역 조회 실패');
+        }
+        const added = Number(json.syncReport?.totalAdded || 0);
+        summaryParts.push(`신규 거래 +${added}건`);
+        successSteps += 1;
+      } catch (err: any) {
+        errorParts.push(`거래내역: ${err.message || '실패'}`);
+      }
+
+      await new Promise((r) => setTimeout(r, 350));
+
+      // 3/3 실제 수령 배당금 증분 동기화
+      setSyncStepLabel('배당금 (3/3)...');
+      try {
+        const res = await fetch('/api/dividends/actual/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode: 'incremental',
+            accountKey,
+            startDate,
+            year: currentYear
+          })
+        });
+        const json = await res.json();
+        if (!res.ok) {
+          throw new Error(json.error || '배당금 동기화 실패');
+        }
+        const r0 = json.syncReport?.results?.[0];
+        if (r0 && !r0.ok) {
+          throw new Error(r0.error || '배당금 조회 실패');
+        }
+        const added = Number(json.syncReport?.totalAdded || 0);
+        summaryParts.push(`신규 배당 +${added}건`);
+        successSteps += 1;
+      } catch (err: any) {
+        errorParts.push(`배당금: ${err.message || '실패'}`);
+      }
+
+      // 하단 거래내역/실제배당 서브탭 즉시 리프레시
+      setSyncVersion((v) => v + 1);
+
+      if (successSteps === 3) {
+        setSaveSuccess(true);
+        setTimeout(() => setSaveSuccess(false), 2500);
+        setSyncResultBanner({
+          groupId: group.id,
+          type: 'ok',
+          text: `${brokerDisplay} 계좌 최신화 완료 — ${summaryParts.join(' · ')}`
+        });
+      } else if (successSteps > 0) {
+        setSyncResultBanner({
+          groupId: group.id,
+          type: 'warn',
+          text: `부분 최신화 완료 (${summaryParts.join(' · ')}) · 일부 오류: ${errorParts.join(' / ')}`
+        });
+      } else {
+        setSyncResultBanner({
+          groupId: group.id,
+          type: 'error',
+          text: `${brokerDisplay} 계좌 최신화 실패 — ${errorParts.join(' / ')}`
+        });
+      }
+    } finally {
+      setSyncingGroupId(null);
+      setSyncStepLabel('');
+    }
+  };
+
+  // 나무증권 OpenAPI 연동 계좌 최신화 (잔고 + 거래 + 배당)
   const handleQuickSyncNhGroup = async (g: PortfolioGroup) => {
     if (!g.nhAcctNo) {
       setActiveGroupId(g.id);
       setShowNhSyncModal(true);
       return;
     }
-    setSyncingGroupId(g.id);
-    try {
-      const res = await fetch('/api/nhplug/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          acctNo: g.nhAcctNo,
-          market: g.market,
-          mode: 'replace',
-          targetGroupId: g.id
-        })
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || '계좌 잔고 업데이트 실패');
-      }
-      setGroups(data.groups);
-      setActiveGroupId(data.activeGroupId);
-      onGroupChange?.(data.activeGroupId);
-      setSaveSuccess(true);
-      setTimeout(() => setSaveSuccess(false), 2500);
-    } catch (err: any) {
-      alert(err.message || '나무증권 잔고 업데이트 중 오류가 발생했습니다.');
-    } finally {
-      setSyncingGroupId(null);
-    }
+    await runUnifiedAccountSync({
+      group: g,
+      balanceEndpoint: '/api/nhplug/sync',
+      balanceBody: {
+        acctNo: g.nhAcctNo,
+        market: g.market,
+        mode: 'replace',
+        targetGroupId: g.id
+      },
+      accountKey: `nhplug:${g.nhAcctNo}:${g.market}`,
+      brokerDisplay: '나무증권'
+    });
   };
 
-  // 키움증권 REST API 연동 계좌 원클릭 잔고 업데이트
+  // 키움증권 REST API 연동 계좌 최신화 (잔고 + 거래 + 배당)
   const handleQuickSyncKiwoomGroup = async (g: PortfolioGroup) => {
     if (!g.kiwoomLinked || !g.kiwoomProfileId) {
       setActiveGroupId(g.id);
       setShowKiwoomSyncModal(true);
       return;
     }
-    setSyncingGroupId(g.id);
-    try {
-      const res = await fetch('/api/kiwoom/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          profileId: g.kiwoomProfileId,
-          market: g.market,
-          mode: 'replace',
-          targetGroupId: g.id
-        })
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || '키움증권 잔고 업데이트 실패');
-      }
-      setGroups(data.groups);
-      setActiveGroupId(data.activeGroupId);
-      onGroupChange?.(data.activeGroupId);
-      setSaveSuccess(true);
-      setTimeout(() => setSaveSuccess(false), 2500);
-    } catch (err: any) {
-      alert(err.message || '키움증권 잔고 업데이트 중 오류가 발생했습니다.');
-    } finally {
-      setSyncingGroupId(null);
-    }
+    await runUnifiedAccountSync({
+      group: g,
+      balanceEndpoint: '/api/kiwoom/sync',
+      balanceBody: {
+        profileId: g.kiwoomProfileId,
+        market: g.market,
+        mode: 'replace',
+        targetGroupId: g.id
+      },
+      accountKey: `kiwoom:${g.kiwoomProfileId}:${g.market}`,
+      brokerDisplay: '키움증권'
+    });
   };
 
-  // KB증권 Open API 연동 계좌 원클릭 잔고 업데이트
+  // KB증권 Open API 연동 계좌 최신화 (잔고 + 거래 + 배당)
   const handleQuickSyncKbSecGroup = async (g: PortfolioGroup) => {
     if (!g.kbsecLinked || !g.kbsecProfileId) {
       setActiveGroupId(g.id);
       setShowKbSecSyncModal(true);
       return;
     }
-    setSyncingGroupId(g.id);
-    try {
-      const res = await fetch('/api/kbsec/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          profileId: g.kbsecProfileId,
-          market: g.market,
-          mode: 'replace',
-          targetGroupId: g.id
-        })
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'KB증권 잔고 업데이트 실패');
-      }
-      setGroups(data.groups);
-      setActiveGroupId(data.activeGroupId);
-      onGroupChange?.(data.activeGroupId);
-      setSaveSuccess(true);
-      setTimeout(() => setSaveSuccess(false), 2500);
-    } catch (err: any) {
-      alert(err.message || 'KB증권 잔고 업데이트 중 오류가 발생했습니다.');
-    } finally {
-      setSyncingGroupId(null);
-    }
+    await runUnifiedAccountSync({
+      group: g,
+      balanceEndpoint: '/api/kbsec/sync',
+      balanceBody: {
+        profileId: g.kbsecProfileId,
+        market: g.market,
+        mode: 'replace',
+        targetGroupId: g.id
+      },
+      accountKey: `kbsec:${g.kbsecProfileId}:${g.market}`,
+      brokerDisplay: 'KB증권'
+    });
   };
 
   const handleRemoveItem = (code: string) => {
@@ -1050,61 +1155,28 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                                       >
                                         {g.market === 'US' ? 'USD' : 'KRW'}
                                       </span>
+                                      {(g.nhAcctNo ||
+                                        g.kiwoomLinked ||
+                                        g.kiwoomProfileId ||
+                                        g.kbsecLinked ||
+                                        g.kbsecProfileId) && (
+                                        <span
+                                          className={`inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full font-bold border ${
+                                            isActive
+                                              ? 'bg-white/20 text-white border-white/30'
+                                              : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                          }`}
+                                          title="OpenAPI 연동 계좌 (잔고 · 거래내역 · 배당금 자동 최신화 지원)"
+                                        >
+                                          <span
+                                            className={`w-1.5 h-1.5 rounded-full ${
+                                              isActive ? 'bg-emerald-200' : 'bg-emerald-500'
+                                            }`}
+                                          />
+                                          API
+                                        </span>
+                                      )}
                                     </button>
-                                    {g.nhAcctNo && (
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          handleQuickSyncNhGroup(g);
-                                        }}
-                                        disabled={syncingGroupId === g.id}
-                                        className={`px-1 py-2 opacity-75 hover:opacity-100 disabled:opacity-40 ${
-                                          isActive ? 'text-white' : 'text-emerald-600 hover:text-emerald-800'
-                                        }`}
-                                        title={`나무증권(${g.nhAcctNo}) 잔고 바로 업데이트`}
-                                      >
-                                        <RefreshCw
-                                          className={`w-3 h-3 ${syncingGroupId === g.id ? 'animate-spin' : ''}`}
-                                        />
-                                      </button>
-                                    )}
-                                    {g.kiwoomLinked && (
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          handleQuickSyncKiwoomGroup(g);
-                                        }}
-                                        disabled={syncingGroupId === g.id}
-                                        className={`px-1 py-2 opacity-75 hover:opacity-100 disabled:opacity-40 ${
-                                          isActive ? 'text-white' : 'text-indigo-600 hover:text-indigo-800'
-                                        }`}
-                                        title="키움증권 잔고 바로 업데이트"
-                                      >
-                                        <RefreshCw
-                                          className={`w-3 h-3 ${syncingGroupId === g.id ? 'animate-spin' : ''}`}
-                                        />
-                                      </button>
-                                    )}
-                                    {g.kbsecLinked && (
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          handleQuickSyncKbSecGroup(g);
-                                        }}
-                                        disabled={syncingGroupId === g.id}
-                                        className={`px-1 py-2 opacity-75 hover:opacity-100 disabled:opacity-40 ${
-                                          isActive ? 'text-white' : 'text-amber-600 hover:text-amber-800'
-                                        }`}
-                                        title="KB증권 잔고 바로 업데이트"
-                                      >
-                                        <RefreshCw
-                                          className={`w-3 h-3 ${syncingGroupId === g.id ? 'animate-spin' : ''}`}
-                                        />
-                                      </button>
-                                    )}
                                     <button
                                       onClick={(e) => {
                                         e.stopPropagation();
@@ -1452,7 +1524,7 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                 className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl shadow-sm transition-all disabled:opacity-50"
                 title={
                   activeGroup.nhAcctNo
-                    ? `연결된 나무 계좌(${activeGroup.nhAcctNo}) 잔고·예수금 즉시 업데이트`
+                    ? `연결된 나무 계좌(${activeGroup.nhAcctNo}) 잔고 · 신규 거래내역 · 배당금 한 번에 최신화`
                     : '나무증권 계좌번호를 연결하여 잔고 불러오기'
                 }
               >
@@ -1462,9 +1534,9 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                   }`}
                 />
                 {syncingGroupId === activeGroup.id
-                  ? '업데이트 중...'
+                  ? syncStepLabel || '최신화 중...'
                   : activeGroup.nhAcctNo
-                  ? '잔고 업데이트'
+                  ? '계좌 최신화'
                   : '나무 계좌 연결'}
               </button>
             )}
@@ -1476,7 +1548,7 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                   className="flex items-center gap-1.5 px-3.5 py-2 bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-semibold rounded-xl shadow-sm transition-all disabled:opacity-50"
                   title={
                     activeGroup.kiwoomProfileId
-                      ? '연결된 키움증권 계좌 잔고·예수금 즉시 업데이트'
+                      ? '연결된 키움증권 계좌 잔고 · 신규 거래내역 · 배당금 한 번에 최신화'
                       : '키움증권 계좌별 API 키를 연결하여 잔고 불러오기'
                   }
                 >
@@ -1486,9 +1558,9 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                     }`}
                   />
                   {syncingGroupId === activeGroup.id
-                    ? '업데이트 중...'
+                    ? syncStepLabel || '최신화 중...'
                     : activeGroup.kiwoomProfileId
-                    ? '잔고 업데이트'
+                    ? '계좌 최신화'
                     : '키움 계좌 연결'}
                 </button>
               )}
@@ -1500,7 +1572,7 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                   className="flex items-center gap-1.5 px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded-xl shadow-sm transition-all disabled:opacity-50"
                   title={
                     activeGroup.kbsecProfileId
-                      ? '연결된 KB증권 계좌 잔고·예수금 즉시 업데이트'
+                      ? '연결된 KB증권 계좌 잔고 · 신규 거래내역 · 배당금 한 번에 최신화'
                       : 'KB증권 Open API 키를 연결하여 잔고 불러오기'
                   }
                 >
@@ -1510,9 +1582,9 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                     }`}
                   />
                   {syncingGroupId === activeGroup.id
-                    ? '업데이트 중...'
+                    ? syncStepLabel || '최신화 중...'
                     : activeGroup.kbsecProfileId
-                    ? '잔고 업데이트'
+                    ? '계좌 최신화'
                     : 'KB 계좌 연결'}
                 </button>
               )}
@@ -1525,6 +1597,29 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
             </button>
           </div>
         </div>
+
+        {/* 통합 계좌 최신화 결과 알림 배너 */}
+        {syncResultBanner && activeGroup && syncResultBanner.groupId === activeGroup.id && (
+          <div
+            className={`mb-4 px-3.5 py-2.5 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 ${
+              syncResultBanner.type === 'ok'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : syncResultBanner.type === 'warn'
+                ? 'bg-amber-50 border-amber-200 text-amber-800'
+                : 'bg-red-50 border-red-200 text-red-700'
+            }`}
+          >
+            <span>{syncResultBanner.text}</span>
+            <button
+              type="button"
+              onClick={() => setSyncResultBanner(null)}
+              className="p-0.5 rounded hover:bg-black/5 shrink-0"
+              aria-label="알림 닫기"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* 종목 추가 검색 폼 (현재 그룹 시장 전용) */}
         {showSearch && (
@@ -2389,6 +2484,7 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
             effectiveOwnerKey="ALL"
             activeOwnerLabel=""
             onSelectStock={onSelectStock}
+            refreshKey={syncVersion}
           />
         );
       })()}
@@ -2430,6 +2526,7 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
               brokerBadge={brokerBadge}
               market={activeGroup.market}
               onSelectStock={onSelectStock}
+              refreshKey={syncVersion}
             />
           );
         })()}

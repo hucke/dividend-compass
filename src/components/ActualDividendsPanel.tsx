@@ -124,6 +124,7 @@ interface ActualDividendsPanelProps {
   brokerBadge: string;
   market: 'KR' | 'US';
   onSelectStock: (code: string) => void;
+  refreshKey?: number;
 }
 
 function formatYmd(ymd?: string | null): string {
@@ -154,7 +155,8 @@ export const ActualDividendsPanel: React.FC<ActualDividendsPanelProps> = ({
   accountTitle,
   brokerBadge,
   market,
-  onSelectStock
+  onSelectStock,
+  refreshKey = 0
 }) => {
   const currentYear = String(new Date().getFullYear());
   const [selectedYear, setSelectedYear] = useState<string>(currentYear);
@@ -194,7 +196,7 @@ export const ActualDividendsPanel: React.FC<ActualDividendsPanelProps> = ({
 
   useEffect(() => {
     fetchSummary();
-  }, [fetchSummary]);
+  }, [fetchSummary, refreshKey]);
 
   const handleSync = async (mode: 'incremental' | 'full') => {
     setSyncingMode(mode);

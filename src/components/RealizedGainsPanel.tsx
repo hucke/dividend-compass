@@ -138,6 +138,7 @@ interface RealizedGainsPanelProps {
   onSelectStock: (code: string) => void;
   accountKey?: string;
   accountTitle?: string;
+  refreshKey?: number;
 }
 
 function formatYmd(ymd?: string | null): string {
@@ -169,7 +170,8 @@ export const RealizedGainsPanel: React.FC<RealizedGainsPanelProps> = ({
   activeOwnerLabel,
   onSelectStock,
   accountKey,
-  accountTitle
+  accountTitle,
+  refreshKey = 0
 }) => {
   const currentYear = String(new Date().getFullYear());
   const [selectedYear, setSelectedYear] = useState<string>(currentYear);
@@ -292,7 +294,7 @@ export const RealizedGainsPanel: React.FC<RealizedGainsPanelProps> = ({
 
   useEffect(() => {
     fetchSummary();
-  }, [fetchSummary]);
+  }, [fetchSummary, refreshKey]);
 
   const handleSync = async (mode: 'incremental' | 'full') => {
     setSyncingMode(mode);

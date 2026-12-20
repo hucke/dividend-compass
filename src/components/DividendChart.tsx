@@ -7,8 +7,7 @@ import {
   XAxis,
   YAxis,
   CartesianGrid,
-  Tooltip,
-  Legend
+  Tooltip
 } from 'recharts';
 import { DividendHistoryItem, CurrencyType } from '../types';
 import { formatMoney } from '../utils/format';

@@ -6,8 +6,7 @@ import {
   XAxis,
   YAxis,
   CartesianGrid,
-  Tooltip,
-  Legend
+  Tooltip
 } from 'recharts';
 import { History, Coins } from 'lucide-react';
 import { PortfolioHistoryResult } from '../types';

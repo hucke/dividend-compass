@@ -53,82 +53,110 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
 
           {/* 상단 탭 네비게이션 */}
-          <nav className="flex items-center gap-1 sm:gap-2">
+          <nav className="flex items-center gap-1 sm:gap-2" aria-label="주요 메뉴">
             <button
+              type="button"
               onClick={() => setActiveTab('simulator')}
-              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-medium transition-colors ${
+              title="나의 포트폴리오"
+              aria-label="나의 포트폴리오"
+              aria-current={activeTab === 'simulator' ? 'page' : undefined}
+              className={`flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-lg text-sm font-medium transition-colors ${
                 activeTab === 'simulator'
                   ? 'bg-emerald-50 text-emerald-700 font-semibold'
                   : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
-              <Calculator className="w-4 h-4" />
+              <Calculator className="w-4 h-4 shrink-0" />
               <span className="hidden sm:inline">나의 포트폴리오</span>
             </button>
             <button
+              type="button"
               onClick={() => setActiveTab('overview')}
-              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-medium transition-colors ${
+              title="종합 배당 현황"
+              aria-label="종합 배당 현황"
+              aria-current={activeTab === 'overview' ? 'page' : undefined}
+              className={`flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-lg text-sm font-medium transition-colors ${
                 activeTab === 'overview'
                   ? 'bg-indigo-50 text-indigo-700 font-semibold'
                   : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
-              <Globe className="w-4 h-4" />
+              <Globe className="w-4 h-4 shrink-0" />
               <span className="hidden sm:inline">종합 배당 현황</span>
             </button>
             <button
+              type="button"
               onClick={() => setActiveTab('investment')}
-              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-medium transition-colors ${
+              title="종합 투자 현황"
+              aria-label="종합 투자 현황"
+              aria-current={activeTab === 'investment' ? 'page' : undefined}
+              className={`flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-lg text-sm font-medium transition-colors ${
                 activeTab === 'investment'
                   ? 'bg-emerald-50 text-emerald-700 font-semibold'
                   : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
-              <PieChart className="w-4 h-4" />
+              <PieChart className="w-4 h-4 shrink-0" />
               <span className="hidden sm:inline">종합 투자 현황</span>
             </button>
             <button
+              type="button"
               onClick={() => setActiveTab('calendar')}
-              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-medium transition-colors ${
+              title="배당 캘린더"
+              aria-label="배당 캘린더"
+              aria-current={activeTab === 'calendar' ? 'page' : undefined}
+              className={`flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-lg text-sm font-medium transition-colors ${
                 activeTab === 'calendar'
                   ? 'bg-emerald-50 text-emerald-700 font-semibold'
                   : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
-              <CalendarDays className="w-4 h-4" />
+              <CalendarDays className="w-4 h-4 shrink-0" />
               <span className="hidden sm:inline">배당 캘린더</span>
             </button>
             <button
+              type="button"
               onClick={() => setActiveTab('detail')}
-              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-medium transition-colors ${
+              title="종목 조회"
+              aria-label="종목 조회"
+              aria-current={activeTab === 'detail' ? 'page' : undefined}
+              className={`flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-lg text-sm font-medium transition-colors ${
                 activeTab === 'detail'
                   ? 'bg-emerald-50 text-emerald-700 font-semibold'
                   : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
-              <TrendingUp className="w-4 h-4" />
+              <TrendingUp className="w-4 h-4 shrink-0" />
               <span className="hidden sm:inline">종목 조회</span>
             </button>
             <button
+              type="button"
               onClick={() => setActiveTab('ranking')}
-              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-medium transition-colors ${
+              title="고배당주 랭킹"
+              aria-label="고배당주 랭킹"
+              aria-current={activeTab === 'ranking' ? 'page' : undefined}
+              className={`flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-lg text-sm font-medium transition-colors ${
                 activeTab === 'ranking'
                   ? 'bg-emerald-50 text-emerald-700 font-semibold'
                   : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
-              <BarChart3 className="w-4 h-4" />
+              <BarChart3 className="w-4 h-4 shrink-0" />
               <span className="hidden sm:inline">고배당주 랭킹</span>
             </button>
             <button
+              type="button"
               onClick={() => setActiveTab('api')}
-              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-medium transition-colors ${
+              title="API 키 통합 관리"
+              aria-label="API 키 통합 관리"
+              aria-current={activeTab === 'api' ? 'page' : undefined}
+              className={`flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-lg text-sm font-medium transition-colors ${
                 activeTab === 'api'
                   ? 'bg-indigo-50 text-indigo-700 font-semibold'
                   : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
-              <KeyRound className="w-4 h-4" />
+              <KeyRound className="w-4 h-4 shrink-0" />
               <span className="hidden sm:inline">API 관리</span>
             </button>
 

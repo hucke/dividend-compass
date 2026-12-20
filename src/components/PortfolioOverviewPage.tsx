@@ -274,7 +274,7 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
             <div className="flex items-center gap-2.5 flex-wrap">
               <Globe className="w-6 h-6 text-indigo-600" />
               <h1 className="text-xl font-bold text-slate-900">
-                종합 현황
+                종합 배당 현황
               </h1>
               <span className="text-xs px-2.5 py-0.5 bg-indigo-50 text-indigo-700 font-bold rounded-full border border-indigo-200">
                 실시간 환율 1 USD = {data.exchangeRate.toLocaleString()}원
@@ -757,7 +757,7 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
           <div className="flex items-center gap-2">
             <Calendar className="w-5 h-5 text-indigo-600" />
             <h3 className="font-bold text-slate-900 text-base">
-              통합 월별 배당 캘린더 (원화 환산 합산 · {afterTax ? '세후' : '세전'})
+              통합 월별 배당 흐름 (원화 환산 합산 · {afterTax ? '세후' : '세전'})
             </h3>
           </div>
 
@@ -801,7 +801,7 @@ export const PortfolioOverviewPage: React.FC<PortfolioOverviewPageProps> = ({
         <div className="mb-4 bg-slate-50 p-3.5 rounded-xl border border-slate-100 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-slate-600 text-xs font-semibold">
-              캘린더 포함 계좌 선택 ({activeGroupIdSet.size} / {scopedGroups.length}개)
+              차트 포함 계좌 선택 ({activeGroupIdSet.size} / {scopedGroups.length}개)
             </span>
             <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
               <button

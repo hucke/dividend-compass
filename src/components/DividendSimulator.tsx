@@ -2106,7 +2106,7 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
           }`}
         >
           <Calendar className="w-4 h-4" />
-          월별 배당 캘린더
+          월별 배당 흐름
         </button>
         <button
           onClick={() => setActiveSubTab('history')}
@@ -2168,7 +2168,7 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
             <div className="flex items-center gap-2">
               <Calendar className="w-5 h-5 text-purple-600" />
               <h3 className="font-bold text-slate-900 text-base">
-                월별 배당 캘린더 ({activeCurrency} · {afterTax ? '세후' : '세전'})
+                월별 배당 흐름 ({activeCurrency} · {afterTax ? '세후' : '세전'})
               </h3>
             </div>
 
@@ -2213,26 +2213,40 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
                     </span>
                   </div>
                   <div className="text-[11px] font-medium text-slate-500">
-                    {selectedYear === '2026년' ? (
-                      <span className="text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                        2026년 실제 지급 이력 반영 (미도래 12월 0원)
-                      </span>
-                    ) : selectedYear?.includes('예상') ? (
-                      <span className="text-amber-700 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
-                        2027년 컨센서스 기반 연간 예상 분배 스케줄
-                      </span>
-                    ) : (
-                      <span className="text-slate-400">
-                        상단 연도 버튼을 클릭하여 과거 및 예상 월별 흐름을 조회할 수 있습니다
-                      </span>
-                    )}
+                    {(() => {
+                      const currentYearLabel = result.currentYear || `${new Date().getFullYear()}년`;
+                      const isCurrentYear = selectedYear === currentYearLabel;
+                      const isForecast = Boolean(selectedYear?.includes('예상'));
+                      if (isCurrentYear) {
+                        return (
+                          <span className="text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                            {selectedYear} 공시·실제 지급 이력 반영 (미확정 월 제외)
+                          </span>
+                        );
+                      }
+                      if (isForecast) {
+                        const forecastYear = selectedYear.replace(/\s*\(예상\)/, '').trim();
+                        return (
+                          <span className="text-amber-700 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
+                            {forecastYear} 컨센서스 기반 연간 예상 분배 스케줄
+                          </span>
+                        );
+                      }
+                      return (
+                        <span className="text-slate-400">
+                          {selectedYear
+                            ? `${selectedYear} 과거 배당 지급 이력 기준`
+                            : '상단 연도 버튼을 클릭하여 과거 및 예상 월별 흐름을 조회할 수 있습니다'}
+                        </span>
+                      );
+                    })()}
                   </div>
                 </div>
 
                 {/* 종목별 색상 범례 */}
                 {result.items && result.items.some((s) => s.includedInCalendar !== false) && (
                   <div className="flex flex-wrap items-center gap-3 mb-4 text-xs font-medium bg-slate-50 p-3 rounded-xl border border-slate-100">
-                    <span className="text-slate-400 text-[11px]">캘린더 포함 종목:</span>
+                    <span className="text-slate-400 text-[11px]">차트 포함 종목:</span>
                     {result.items.map((stock, idx) =>
                       stock.includedInCalendar !== false ? (
                         <div key={stock.code} className="flex items-center gap-1.5">

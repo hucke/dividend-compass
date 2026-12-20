@@ -411,8 +411,8 @@ export const App: React.FC = () => {
         </Suspense>
       </main>
 
-      {/* 푸터 */}
-      <footer className="bg-white border-t border-slate-200 py-6 text-center text-xs text-slate-400">
+      {/* 푸터 (우측 하단 플로팅 AI 버튼과 겹치지 않도록 하단 여백 확보) */}
+      <footer className="bg-white border-t border-slate-200 pt-6 pb-16 sm:pb-14 text-center text-xs text-slate-400">
         <div className="max-w-7xl mx-auto px-4">
           <p className="flex items-center justify-center gap-1.5 font-medium text-slate-500 mb-1">
             <TrendingUp className="w-4 h-4 text-emerald-600" /> 국내·미국 배당나침반 (Dividend Portfolio WebApp)

@@ -265,14 +265,17 @@ export const GeminiChatDrawer: React.FC<GeminiChatDrawerProps> = ({
 
   return (
     <>
-      {/* 우측 하단 플로팅 AI 버튼 */}
+      {/* 우측 하단 컴팩트 플로팅 AI 버튼 */}
       {!isOpen && (
         <button
+          type="button"
           onClick={() => setIsOpen(true)}
-          className="fixed bottom-6 right-6 z-40 flex items-center gap-2 px-5 py-3.5 rounded-full bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-700 text-white font-bold text-sm shadow-xl shadow-indigo-200 hover:shadow-2xl hover:scale-105 transition-all"
+          title="Gemini AI 배당 어시스턴트 열기"
+          aria-label="Gemini AI 배당 어시스턴트 열기"
+          className="fixed bottom-4 right-4 z-40 flex items-center gap-1.5 px-3.5 py-2.5 rounded-full bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-700 text-white font-bold text-xs shadow-lg shadow-indigo-200 hover:shadow-xl hover:scale-105 transition-all"
         >
-          <Sparkles className="w-5 h-5 animate-pulse" />
-          <span>Gemini AI 분석</span>
+          <Sparkles className="w-4 h-4 animate-pulse shrink-0" />
+          <span className="hidden sm:inline">Gemini AI</span>
         </button>
       )}
 

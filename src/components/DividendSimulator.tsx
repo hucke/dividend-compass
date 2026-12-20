@@ -41,7 +41,6 @@ import {
   FundOwnerType
 } from '../types';
 import { PortfolioHistory } from './PortfolioHistory';
-import { PortfolioDartAlerts } from './PortfolioDartAlerts';
 import { RealizedGainsPanel } from './RealizedGainsPanel';
 import { ActualDividendsPanel } from './ActualDividendsPanel';
 import { AfterTaxToggle } from './AfterTaxToggle';
@@ -2182,15 +2181,7 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
         </div>
       </div>
 
-      {/* 3-1. 국내 보유종목 OpenDART 최신 배당 공시 알림 */}
-      {activeMarket === 'KR' && items.length > 0 && (
-        <PortfolioDartAlerts
-          codes={items.map((i) => i.code)}
-          onSelectStock={onSelectStock}
-        />
-      )}
-
-      {/* 4. 서브 탭: 월별 배당 캘린더 vs 보유종목 배당 이력 vs 거래내역 · 실현손익 */}
+      {/* 4. 서브 탭: 월별 배당 흐름 vs 보유종목 배당 이력 vs 거래내역 · 실현손익 */}
       <div className="flex flex-wrap border-b border-slate-200 gap-4">
         <button
           onClick={() => setActiveSubTab('calendar')}

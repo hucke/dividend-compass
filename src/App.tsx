@@ -40,6 +40,9 @@ const EtfPortfolioCard = lazy(() =>
 const DartDisclosureCard = lazy(() =>
   import('./components/DartDisclosureCard').then((m) => ({ default: m.DartDisclosureCard }))
 );
+const PortfolioDartAlerts = lazy(() =>
+  import('./components/PortfolioDartAlerts').then((m) => ({ default: m.PortfolioDartAlerts }))
+);
 const GeminiChatDrawer = lazy(() =>
   import('./components/GeminiChatDrawer').then((m) => ({ default: m.GeminiChatDrawer }))
 );
@@ -141,6 +144,7 @@ export const App: React.FC = () => {
   const [loadedStockCode, setLoadedStockCode] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [portfolioKrCodes, setPortfolioKrCodes] = useState<string[]>([]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -217,6 +221,35 @@ export const App: React.FC = () => {
     return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, selectedStockCode]);
+
+  // '종목 조회' 탭 진입 시 전체 계좌의 국내 보유종목 코드를 불러와 OpenDART 최신 배당 공시 알림 표시
+  useEffect(() => {
+    if (activeTab !== 'detail') return;
+    let cancelled = false;
+    const loadPortfolioKrCodes = async () => {
+      try {
+        const res = await fetch('/api/portfolio/groups');
+        if (!res.ok) return;
+        const json = await res.json();
+        const codeSet = new Set<string>();
+        for (const g of json.groups || []) {
+          if (g.market === 'US') continue;
+          for (const item of g.items || []) {
+            if (item?.code && /^\d{6}$/.test(String(item.code))) {
+              codeSet.add(String(item.code));
+            }
+          }
+        }
+        if (!cancelled) {
+          setPortfolioKrCodes(Array.from(codeSet));
+        }
+      } catch {}
+    };
+    loadPortfolioKrCodes();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab]);
 
   const navigateTab = useCallback(
     (nextTab: AppTab) => {
@@ -401,6 +434,15 @@ export const App: React.FC = () => {
                   />
                 </>
               ) : null}
+
+              {portfolioKrCodes.length > 0 && (
+                <div className="mt-6">
+                  <PortfolioDartAlerts
+                    codes={portfolioKrCodes}
+                    onSelectStock={handleSelectStock}
+                  />
+                </div>
+              )}
             </div>
           )}
 

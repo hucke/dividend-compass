@@ -55,7 +55,7 @@ const VALID_TABS: readonly AppTab[] = [
 ];
 
 const TAB_TITLES: Record<AppTab, string> = {
-  simulator: '나의 포트폴리오',
+  simulator: '계좌 관리',
   overview: '종합 배당 현황',
   investment: '종합 투자 현황',
   calendar: '배당 캘린더',
@@ -298,7 +298,7 @@ export const App: React.FC = () => {
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
         <Suspense fallback={<PageLoadingFallback />}>
-          {/* 탭 1: 나의 포트폴리오 (국내 전용 / 미국 전용 그룹 관리) */}
+          {/* 탭 1: 계좌 관리 (국내 전용 / 미국 전용 그룹 관리) */}
           {activeTab === 'simulator' && (
             <DividendSimulator
               onSelectStock={handleSelectStock}

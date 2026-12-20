@@ -595,7 +595,7 @@ export const UsCapitalGainsTaxCalculator: React.FC<UsCapitalGainsTaxCalculatorPr
             </div>
           ) : (
             <span className="text-xs text-slate-400">
-              [나의 포트폴리오 &gt; 키움증권 계좌 불러오기]에서 API 키를 먼저 등록해주세요.
+              [계좌 관리 &gt; 키움증권 계좌 불러오기]에서 API 키를 먼저 등록해주세요.
             </span>
           )}
         </div>

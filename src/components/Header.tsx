@@ -57,8 +57,8 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={() => setActiveTab('simulator')}
-              title="나의 포트폴리오"
-              aria-label="나의 포트폴리오"
+              title="계좌 관리"
+              aria-label="계좌 관리"
               aria-current={activeTab === 'simulator' ? 'page' : undefined}
               className={`flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-lg text-sm font-medium transition-colors ${
                 activeTab === 'simulator'
@@ -67,7 +67,7 @@ export const Header: React.FC<HeaderProps> = ({
               }`}
             >
               <Calculator className="w-4 h-4 shrink-0" />
-              <span className="hidden sm:inline">나의 포트폴리오</span>
+              <span className="hidden sm:inline">계좌 관리</span>
             </button>
             <button
               type="button"

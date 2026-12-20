@@ -1419,7 +1419,7 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
             <div className="flex items-center gap-2">
               <Calculator className="w-5 h-5 text-emerald-600" />
               <h2 className="text-xl font-bold text-slate-900">
-                {activeGroup?.name || '나의 포트폴리오'} & 배당 분석
+                {activeGroup?.name || '계좌 관리'} & 배당 분석
               </h2>
               <span
                 className={`text-[11px] font-bold px-2 py-0.5 rounded-md border ${

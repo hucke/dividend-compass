@@ -194,7 +194,7 @@ export const GeminiChatDrawer: React.FC<GeminiChatDrawerProps> = ({
       const groupsData = await groupsRes.json();
 
       return {
-        viewMode: activeTab === 'overview' ? '종합 배당 현황(원화 환산)' : '나의 포트폴리오',
+        viewMode: activeTab === 'overview' ? '종합 배당 현황(원화 환산)' : '계좌 관리',
         selectedGroupId: selectedGroupId || groupsData.activeGroupId,
         taxMode: afterTax ? '세후 실수령액 (국내 -15.4%, 미국 -15.0%)' : '세전 기준',
         exchangeRateUsdKrw: overview.exchangeRate,

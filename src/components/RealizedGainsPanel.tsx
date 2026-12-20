@@ -377,7 +377,7 @@ export const RealizedGainsPanel: React.FC<RealizedGainsPanelProps> = ({
             <p className="text-xs text-slate-500 mt-1">
               {canSync
                 ? 'Open API 연동 계좌의 거래내역을 로컬 원장에 저장합니다. 증분 동기화 시 이전 동기화일 기준 3일 안전 버퍼 이후의 신규 체결만 가져와 중복 없이 병합합니다.'
-                : "저장된 거래내역 원장을 기준으로 월별 실현수익을 통합 집계합니다. OpenAPI 거래내역 동기화는 [나의 포트폴리오] 각 계좌의 '거래내역 · 실현손익' 탭에서 진행할 수 있습니다."}
+                : "저장된 거래내역 원장을 기준으로 월별 실현수익을 통합 집계합니다. OpenAPI 거래내역 동기화는 [계좌 관리] 각 계좌의 '거래내역 · 실현손익' 탭에서 진행할 수 있습니다."}
             </p>
           </div>
 
@@ -661,7 +661,7 @@ export const RealizedGainsPanel: React.FC<RealizedGainsPanelProps> = ({
                 </>
               ) : (
                 <>
-                  <strong>[나의 포트폴리오]</strong>에서 각 OpenAPI 연동 계좌(키움 · KB · 나무증권)의{' '}
+                  <strong>[계좌 관리]</strong>에서 각 OpenAPI 연동 계좌(키움 · KB · 나무증권)의{' '}
                   <strong>거래내역 · 실현손익</strong> 탭을 열어 먼저 동기화하면 이곳에서 통합 실현수익을 확인할 수 있습니다.
                 </>
               )}

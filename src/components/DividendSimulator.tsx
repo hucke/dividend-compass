@@ -183,7 +183,27 @@ export const DividendSimulator: React.FC<DividendSimulatorProps> = ({
   const [showKbSecSyncModal, setShowKbSecSyncModal] = useState(false);
   const [syncingGroupId, setSyncingGroupId] = useState<string | null>(null);
 
-  const [activeSubTab, setActiveSubTab] = useState<'calendar' | 'history' | 'realized' | 'actualDiv'>('calendar');
+  const [activeSubTab, setActiveSubTabState] = useState<'calendar' | 'history' | 'realized' | 'actualDiv'>(() => {
+    try {
+      const sub = new URLSearchParams(window.location.search).get('sub');
+      if (sub === 'history' || sub === 'realized' || sub === 'actualDiv') return sub;
+    } catch {}
+    return 'calendar';
+  });
+  const setActiveSubTab = (next: 'calendar' | 'history' | 'realized' | 'actualDiv') => {
+    setActiveSubTabState(next);
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (next === 'calendar') {
+        params.delete('sub');
+      } else {
+        params.set('tab', 'simulator');
+        params.set('sub', next);
+      }
+      const qs = params.toString();
+      window.history.replaceState(null, '', qs ? `${window.location.pathname}?${qs}` : window.location.pathname);
+    } catch {}
+  };
   const [result, setResult] = useState<PortfolioSimulateResult | null>(null);
   const [selectedYear, setSelectedYear] = useState<string>('');
   const [historyResult, setHistoryResult] = useState<PortfolioHistoryResult | null>(null);

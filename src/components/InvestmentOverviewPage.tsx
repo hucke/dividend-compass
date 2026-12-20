@@ -88,8 +88,25 @@ export const InvestmentOverviewPage: React.FC<InvestmentOverviewPageProps> = ({
     direction: 'asc' | 'desc';
   }>({ key: 'weight', direction: 'desc' });
 
-  // 서브탭(현재 현황 / 변화 비교·추이 / 실현 수익·거래내역 / 미국 양도세 계산) 및 스냅샷 상태
-  const [activeSubTab, setActiveSubTab] = useState<'current' | 'compare' | 'realized' | 'usTax'>('current');
+  // 서브탭(현재 현황 / 변화 비교·추이 / 실현 수익·거래내역 / 미국 양도세 계산) 및 스냅샷 상태 (URL ?sub= 동기화)
+  const [activeSubTab, setActiveSubTabState] = useState<'current' | 'compare' | 'realized' | 'usTax'>(() => {
+    try {
+      const sub = new URLSearchParams(window.location.search).get('sub');
+      if (sub === 'compare' || sub === 'realized' || sub === 'usTax') return sub;
+    } catch {}
+    return 'current';
+  });
+  const setActiveSubTab = (next: 'current' | 'compare' | 'realized' | 'usTax') => {
+    setActiveSubTabState(next);
+    try {
+      const params = new URLSearchParams(window.location.search);
+      params.set('tab', 'investment');
+      if (next === 'current') params.delete('sub');
+      else params.set('sub', next);
+      const qs = params.toString();
+      window.history.replaceState(null, '', qs ? `${window.location.pathname}?${qs}` : window.location.pathname);
+    } catch {}
+  };
   const [snapshots, setSnapshots] = useState<InvestmentSnapshot[]>([]);
   const [showSaveForm, setShowSaveForm] = useState(false);
   const [snapshotLabelInput, setSnapshotLabelInput] = useState('');
